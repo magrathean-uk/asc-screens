@@ -1,7 +1,10 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -10,6 +13,45 @@ import asc_creative as creative
 
 
 class CreativeAssetTests(unittest.TestCase):
+    def test_atomic_text_writer_honours_umask_in_child_process(self):
+        with TemporaryDirectory() as tmp:
+            for mask, mode in (("022", 0o644), ("077", 0o600)):
+                with self.subTest(mask=mask):
+                    path = Path(tmp) / mask
+                    subprocess.run([sys.executable, "-B", "-c",
+                                    "import os,sys; from asc_creative import replace_text_file; "
+                                    "os.umask(int(sys.argv[1], 8)); replace_text_file(sys.argv[2], 'new')",
+                                    mask, str(path)], check=True)
+                    self.assertEqual(path.stat().st_mode & 0o777, mode)
+                    self.assertEqual(path.read_text(), "new")
+
+    def test_atomic_text_writer_replaces_symlink_and_resolves_parent(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "real" / "child").mkdir(parents=True)
+            (root / "link").symlink_to(root / "real" / "child", target_is_directory=True)
+            target = root / "real" / "manifest.json"
+            victim = root / "victim"
+            victim.write_text("original")
+            target.symlink_to(victim)
+            creative.replace_text_file(root / "link" / ".." / "manifest.json", "new")
+            self.assertFalse(target.is_symlink())
+            self.assertEqual(target.read_text(), "new")
+            self.assertEqual(victim.read_text(), "original")
+            self.assertEqual(sorted(p.name for p in (root / "real").iterdir()), ["child", "manifest.json"])
+
+    def test_atomic_text_writer_cleans_up_after_write_or_replace_failure(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "manifest.json"
+            target.write_bytes(b"old bytes")
+            for name in ("fsync", "replace"):
+                with self.subTest(failure=name), patch.object(os, name, side_effect=OSError("synthetic failure")):
+                    with self.assertRaisesRegex(OSError, "synthetic failure"):
+                        creative.replace_text_file(target, "new")
+                self.assertEqual(target.read_bytes(), b"old bytes")
+                self.assertEqual(list(root.iterdir()), [target])
+
     def test_design_frame_paths_expand_environment_variables(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
