@@ -314,6 +314,54 @@ class AscFrameMakerTests(unittest.TestCase):
             finally:
                 os.chdir(cwd)
 
+    def test_native_relative_default_root_hints_select_actual_layout(self):
+        import asc_screens
+        for localized in (False, True):
+            with self.subTest(localized=localized), TemporaryDirectory() as tmp:
+                cwd = os.getcwd()
+                try:
+                    os.chdir(tmp)
+                    root = Path("default")
+                    actual = root / ("default/iphone" if localized else "iphone") / "shot.png"
+                    stale = root / ("iphone" if localized else "default/iphone") / "shot.png"
+                    for path, contents in ((actual, b"actual"), (stale, b"stale")):
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(contents)
+                    write_upload_manifest(root, [actual])
+                    absolute_root = root.resolve()
+                    os.chdir(cwd)
+                    with patch("asc_screens.validate_output_dir", return_value=asc_screens.ValidationSummary(1, 1, 0, ())) as validate:
+                        self.assertEqual(asc_screens.validate_existing_images(absolute_root), 0)
+                        self.assertEqual(validate.call_args.kwargs["files"], [absolute_root / actual.relative_to(root)])
+                        self.assertEqual(asc_screens.validate_existing_images(absolute_root / stale.parent.relative_to(root)), 1)
+                    self.assertEqual((absolute_root / actual.relative_to(root)).read_bytes(), b"actual")
+                    self.assertEqual((absolute_root / stale.relative_to(root)).read_bytes(), b"stale")
+                finally:
+                    os.chdir(cwd)
+
+    def test_native_default_root_ambiguous_or_missing_actual_fails_closed(self):
+        import asc_screens
+        with TemporaryDirectory() as tmp:
+            cwd = os.getcwd()
+            try:
+                os.chdir(tmp)
+                root = Path("default")
+                actual = root / "iphone" / "shot.png"
+                stale = root / "default" / "iphone" / "shot.png"
+                for path in (actual, stale):
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b"same")
+                write_upload_manifest(root, [actual])
+                absolute_root = root.resolve()
+                os.chdir(cwd)
+                with patch("asc_screens.validate_output_dir") as validate, patch("sys.stderr", new_callable=io.StringIO):
+                    self.assertEqual(asc_screens.validate_existing_images(absolute_root), 1)
+                    (absolute_root / "iphone" / "shot.png").unlink()
+                    self.assertEqual(asc_screens.validate_existing_images(absolute_root), 1)
+                    validate.assert_not_called()
+            finally:
+                os.chdir(cwd)
+
     def test_nested_raw_family_ignores_unrelated_manifest(self):
         import asc_screens
         with TemporaryDirectory() as tmp:

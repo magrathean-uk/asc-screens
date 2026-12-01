@@ -820,20 +820,38 @@ def manifest_check_files(source, root):
                     # A stored path is only a hint between reconstructed candidates.
                     hint = entry.get("path")
                     hinted = []
+                    bare = []
                     if isinstance(hint, str):
                         hint_path = Path(hint)
                         for candidate in candidates:
                             relative = candidate.relative_to(root)
                             anchored = (Path(root.name) / relative).parts
-                            if (hint_path.is_absolute() and hint_path == candidate.absolute()) or (
-                                not hint_path.is_absolute() and
-                                (hint_path == relative or hint_path.parts[-len(anchored):] == anchored)
-                            ):
-                                hinted.append(candidate)
+                            if hint_path.is_absolute():
+                                if hint_path == candidate.absolute():
+                                    hinted.append((len(anchored), candidate))
+                            else:
+                                if hint_path.parts[-len(anchored):] == anchored:
+                                    hinted.append((len(anchored), candidate))
+                                if hint_path == relative:
+                                    bare.append(candidate)
+                    if hinted:
+                        longest = max(length for length, _ in hinted)
+                        hinted = [candidate for length, candidate in hinted if length == longest]
+                    else:
+                        hinted = bare
                     if len(hinted) > 1:
                         raise ValueError(f"ambiguous default locale hint: {filename}")
                     existing = [path for path in candidates
                                 if path.resolve().is_relative_to(root.resolve()) and path.is_file()]
+                    # A root named "default" makes its anchored ordinary path also
+                    # spell a bare locale path. Only trust that selection when the
+                    # recorded bytes identify it and no alternate has those bytes.
+                    if hinted and any(path != hinted[0] for path in bare):
+                        digest = entry.get("sha256")
+                        if (hinted[0] not in existing or not isinstance(digest, str)
+                                or file_sha256(hinted[0]) != digest
+                                or any(file_sha256(path) == digest for path in existing if path != hinted[0])):
+                            raise ValueError(f"ambiguous default locale hint: {filename}")
                     if hinted:
                         path = hinted[0]
                     elif len(existing) == 1:
