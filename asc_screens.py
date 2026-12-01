@@ -1120,20 +1120,30 @@ def build_complete_set(args, jobs, scoped_builds, targets, background_colors, te
             try:
                 for source, dest in zip(actual + intermediates, final_outputs + intermediate_destinations):
                     dest.parent.mkdir(parents=True, exist_ok=True)
-                    touched.append(dest)
+                    touched.append((dest, source))
                     os.replace(source, dest)
                 # Record before writing because a writer may fail after touching its destination.
                 for dest, writer in ((root / "asc_review.json", write_review_manifest),
                                      (root / "asc_review.html", write_contact_sheet),
                                      (root / "asc_upload.json", write_upload_manifest)):
-                    touched.append(dest)
+                    touched.append((dest, None))
                     writer(root, final_outputs)
             except BaseException:
-                for dest in reversed(touched):
-                    if dest in backups:
-                        os.replace(backups[dest], dest)
-                    else:
-                        dest.unlink(missing_ok=True)
+                rollback_errors = []
+                for dest, source in reversed(touched):
+                    # A failed atomic rename leaves its staged source in place; a
+                    # post-rename interrupt does not, so that destination needs restoring.
+                    if source is not None and source.exists():
+                        continue
+                    try:
+                        if dest in backups:
+                            os.replace(backups[dest], dest)
+                        else:
+                            dest.unlink(missing_ok=True)
+                    except BaseException as exc:
+                        rollback_errors.append((dest, exc))
+                for dest, exc in rollback_errors:
+                    print(f"Could not restore {dest}: {exc}; recovery files remain in {backup}", file=sys.stderr)
                 raise
     except BaseException:
         print(f"Incomplete screenshot work retained for inspection: {stage}", file=sys.stderr)

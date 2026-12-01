@@ -127,6 +127,96 @@ class AscScreensCiTests(unittest.TestCase):
             with self.subTest("no completion marker"):
                 self.assertFalse(cache.exists() and list(cache.glob("*.done")), observed)
 
+    def test_failed_second_locale_promotion_restores_first(self):
+        import argparse
+        import os
+        import asc_screens
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "src" / "iphone" / "01.png"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"original")
+            out = root / "out"
+            finals = [out / locale / "iphone" / "01.png" for locale in ("en-GB", "fr-FR")]
+            for final in finals:
+                final.parent.mkdir(parents=True)
+                final.write_bytes(b"previous " + final.parts[-3].encode())
+            previous = [path.read_bytes() for path in finals]
+            manifest = out / "asc_upload.json"
+            manifest.write_bytes(b"previous manifest")
+            jobs = asc_screens.collect_jobs(root / "src")
+            args = argparse.Namespace(output_root=out)
+            scopes = [(out / locale, None) for locale in ("en-GB", "fr-FR")]
+
+            def render(scoped, jobs, kind, *unused, **kwargs):
+                path = Path(scoped.output_root) / kind / "01.png"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"new image")
+                return [path]
+
+            real_replace = os.replace
+            def replace(src, dest):
+                if Path(dest) == finals[1]:
+                    raise PermissionError("synthetic unwritable destination")
+                return real_replace(src, dest)
+
+            with patch("asc_screens.os.replace", side_effect=replace), \
+                    patch("sys.stderr", new_callable=io.StringIO):
+                with self.assertRaisesRegex(PermissionError, "synthetic unwritable"):
+                    asc_screens.build_complete_set(args, jobs, scopes, [("iphone", None)], [], "plain", process=render)
+            self.assertEqual([path.read_bytes() for path in finals], previous)
+            self.assertEqual(manifest.read_bytes(), b"previous manifest")
+            self.assertEqual(source.read_bytes(), b"original")
+
+    def test_post_rename_interrupt_restores_other_files_even_if_one_restore_fails(self):
+        import argparse
+        import os
+        import asc_screens
+
+        for restore_fails in (False, True):
+            with self.subTest(restore_fails=restore_fails), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                source = root / "src" / "iphone" / "01.png"
+                source.parent.mkdir(parents=True)
+                source.write_bytes(b"original")
+                out = root / "out"
+                finals = [out / locale / "iphone" / "01.png" for locale in ("en-GB", "fr-FR")]
+                for final in finals:
+                    final.parent.mkdir(parents=True)
+                    final.write_bytes(b"previous " + final.parts[-3].encode())
+                previous = [path.read_bytes() for path in finals]
+                args = argparse.Namespace(output_root=out)
+                jobs = asc_screens.collect_jobs(root / "src")
+                scopes = [(out / locale, None) for locale in ("en-GB", "fr-FR")]
+
+                def render(scoped, jobs, kind, *unused, **kwargs):
+                    path = Path(scoped.output_root) / kind / "01.png"
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b"new image")
+                    return [path]
+
+                real_replace = os.replace
+                def replace(src, dest):
+                    if Path(dest) == finals[1]:
+                        if Path(src).name == "01.png":
+                            real_replace(src, dest)
+                            raise KeyboardInterrupt()
+                        if restore_fails:
+                            raise PermissionError("synthetic restore failure")
+                    return real_replace(src, dest)
+
+                errors = io.StringIO()
+                with patch("asc_screens.os.replace", side_effect=replace), patch("sys.stderr", errors):
+                    with self.assertRaises(KeyboardInterrupt):
+                        asc_screens.build_complete_set(args, jobs, scopes, [("iphone", None)], [], "plain", process=render)
+                self.assertEqual(finals[0].read_bytes(), previous[0])
+                self.assertEqual(finals[1].read_bytes(), b"new image" if restore_fails else previous[1])
+                if restore_fails:
+                    self.assertIn("synthetic restore failure", errors.getvalue())
+                    backups = list((out / "_framed").glob("incomplete-*/backup-*/*"))
+                    self.assertIn(previous[1], [path.read_bytes() for path in backups])
+
     def test_promotion_lock_serializes_aliases_and_releases(self):
         import asc_screens
 
