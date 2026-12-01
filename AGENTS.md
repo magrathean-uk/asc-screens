@@ -10,13 +10,13 @@ asc-screens is a local command-line workflow that generates, validates, frames a
 - `asc_mac_desktop.py` lays out Mac desktop screenshots (menu bar, Dock, centred window) and embeds the Swift/AppKit renderer that draws them.
 - `asc_gen.py` is the interactive wrapper. `asc-gen.py` and `asc_frame_maker.py` are entry-point shims.
 - `asc_screens_ci.py` fingerprints declared design inputs and delegates authenticated upload to `asc`.
-- `pyproject.toml` defines the package metadata and the `asc-screens`, `asc-gen`, and `asc-screens-ci` commands.
+- `pyproject.toml` defines the package metadata and the `asc-screens`, `asc-gen`, `asc-screens-ci`, and `asc-screens-campaign` commands.
 
 ## Device and output behaviour
 
 The direct and guided flows support iPhone, iPad and Mac. Caption templates apply to framed iPhone and iPad output. Mac screenshots place the window capture on a Mac desktop with the menu bar and Dock, shown on an Apple Frames MacBook Pro M5 16 in Silver (`--mac-style framed`, the default; needs Swift and Apple Frames), the desktop alone (`desktop`) or the capture scaled to fill (`fill`). The CI default device map covers iPhone, iPad and Mac (`DESKTOP`, with `platform` `MAC_OS`).
 
-Generated artefacts include output screenshots, frame intermediates, review manifests, preview files and `.asc-screens-cache/`. Image discovery excludes paths containing `asc_out` or `_framed`, including in check mode, so export checks can use a separate output copy.
+Generated artefacts include output screenshots, frame intermediates, review manifests, preview files and `.asc-screens-cache/`. Source discovery excludes paths containing `asc_out` or `_framed`. Explicit export checks can select a final output directory and exclude framing intermediates.
 
 ## Dependencies and command references
 
