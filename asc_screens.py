@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 import argparse
 import colorsys
+from contextlib import contextmanager
 import json
 import os
 import re
 import shutil
 import subprocess
+import stat
 import sys
+import tempfile
 import textwrap
 from dataclasses import dataclass
 from pathlib import Path
@@ -977,6 +980,170 @@ def require_outputs(outputs, jobs, kinds):
                      "any inputs that failed are listed above as 'Skip ...'.")
 
 
+
+@contextmanager
+def promotion_lock(stage_parent):
+    """Serialize cooperating builders; the OS releases the lock when the process exits."""
+    try:
+        import fcntl
+    except ImportError:
+        fcntl = None
+        try:
+            import msvcrt
+        except ImportError:
+            raise SystemExit("Safe screenshot promotion locking is unavailable on this platform")
+    lock_path = stage_parent / ".asc-screens-promotion.lock"
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        descriptor = os.open(lock_path, flags, 0o600)
+    except OSError as exc:
+        raise SystemExit(f"Cannot safely open promotion lock {lock_path}: {exc}") from exc
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or lock_path.is_symlink():
+            raise SystemExit(f"Cannot safely use promotion lock {lock_path}")
+        if fcntl is not None:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            yield
+        else:
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            msvcrt.locking(descriptor, msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                os.lseek(descriptor, 0, os.SEEK_SET)
+                msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+    finally:
+        os.close(descriptor)
+
+
+def staged_intermediates(stage, scoped_builds, root):
+    files = []
+    for scoped_root, _ in scoped_builds:
+        directory = stage / Path(scoped_root).relative_to(root) / "_framed"
+        if directory.is_symlink():
+            raise SystemExit(f"Cannot safely publish symlinked intermediates: {directory}")
+        if not directory.exists():
+            continue
+        for parent, dirs, names in os.walk(directory, followlinks=False):
+            for name in dirs:
+                path = Path(parent) / name
+                if path.is_symlink():
+                    raise SystemExit(f"Cannot safely publish symlinked intermediates: {path}")
+            for name in names:
+                path = Path(parent) / name
+                if path.is_symlink() or not path.is_file():
+                    raise SystemExit(f"Cannot safely publish intermediate: {path}")
+                files.append(path)
+    return files
+
+
+def build_complete_set(args, jobs, scoped_builds, targets, background_colors, template, process=process_kind):
+    """Render in isolation, then promote only a complete set; retain failed work for inspection."""
+    root = Path(args.output_root)
+    for scoped_root, _ in scoped_builds:
+        try:
+            relative = Path(scoped_root).relative_to(root)
+        except ValueError:
+            raise SystemExit(f"Cannot safely stage output outside {root}: {scoped_root}")
+        if ".." in relative.parts:
+            raise SystemExit(f"Cannot safely stage output outside {root}: {scoped_root}")
+    stage_parent = root / "_framed"
+    if stage_parent.is_symlink():
+        raise SystemExit(f"Cannot safely stage through symlink: {stage_parent}")
+    stage_parent.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix="incomplete-", dir=stage_parent))
+    expected = {}
+    outputs = []
+    try:
+        for scoped_root, copy in scoped_builds:
+            relative = Path(scoped_root).relative_to(root)
+            staged_root = stage / relative
+            scoped_args = argparse.Namespace(**vars(args))
+            scoped_args.output_root = staged_root
+            for kind, size in targets:
+                for job in jobs:
+                    if job.device == kind:
+                        expected[output_path_for_source(staged_root / kind, job.source)] = job.source
+                outputs.extend(process(scoped_args, jobs, kind, background_colors,
+                                       target_size=size, template=template, copy=copy))
+        require_outputs(outputs, jobs, [kind for kind, _ in targets])
+        actual = [Path(path) for path in outputs]
+        missing = [source for path, source in expected.items()
+                   if path not in actual or not path.is_file() or path.is_symlink()]
+        staged_files = {path for directory in {path.parent for path in expected}
+                        if directory.is_dir() for path in directory.iterdir()
+                        if path.suffix.lower() == ".png"}
+        if missing or len(actual) != len(expected) or set(actual) != set(expected) or staged_files != set(expected):
+            detail = ", ".join(str(source) for source in missing) or "unexpected or duplicate output"
+            raise SystemExit(f"Incomplete screenshot set: {detail}; inspect {stage}")
+        final_outputs = [root / path.relative_to(stage) for path in actual]
+        intermediates = staged_intermediates(stage, scoped_builds, root)
+        intermediate_destinations = [root / path.relative_to(stage) for path in intermediates]
+        destinations = final_outputs + intermediate_destinations + [root / "asc_review.json", root / "asc_review.html", root / "asc_upload.json"]
+        if len(set(destinations)) != len(destinations):
+            raise SystemExit("Cannot safely publish overlapping output paths")
+        with promotion_lock(stage_parent):
+            # Avoid following links or crossing a mounted/symlinked output directory during promotion.
+            protected = [Path(job.source) for job in jobs]
+            for name in ("config", "copy_file", "mac_app", "mac_wallpaper", "frames_bin"):
+                value = getattr(args, name, None)
+                if value:
+                    protected.append(Path(value))
+            protected_paths = {path.resolve() for path in protected}
+            identities = set()
+            for path in protected:
+                try:
+                    info = path.stat()
+                except OSError:
+                    continue
+                identities.add((info.st_dev, info.st_ino))
+            for dest in destinations:
+                parent = dest.parent
+                while parent != root and parent != parent.parent:
+                    if parent.is_symlink() or (parent.exists() and parent.stat().st_dev != stage.stat().st_dev):
+                        raise SystemExit(f"Cannot safely publish through {parent}")
+                    parent = parent.parent
+                if dest.resolve() in protected_paths:
+                    raise SystemExit(f"Cannot overwrite source or configuration: {dest}")
+                if dest.is_symlink() or (dest.exists() and (not dest.is_file() or dest.stat().st_nlink > 1
+                                                           or (dest.stat().st_dev, dest.stat().st_ino) in identities)):
+                    raise SystemExit(f"Cannot safely replace {dest}")
+            backup = Path(tempfile.mkdtemp(prefix="backup-", dir=stage))
+            backups = {}
+            for index, dest in enumerate(destinations):
+                if dest.exists():
+                    saved = backup / str(index)
+                    shutil.copy2(dest, saved)
+                    backups[dest] = saved
+            touched = []
+            try:
+                for source, dest in zip(actual + intermediates, final_outputs + intermediate_destinations):
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    touched.append(dest)
+                    os.replace(source, dest)
+                # Record before writing because a writer may fail after touching its destination.
+                for dest, writer in ((root / "asc_review.json", write_review_manifest),
+                                     (root / "asc_review.html", write_contact_sheet),
+                                     (root / "asc_upload.json", write_upload_manifest)):
+                    touched.append(dest)
+                    writer(root, final_outputs)
+            except BaseException:
+                for dest in reversed(touched):
+                    if dest in backups:
+                        os.replace(backups[dest], dest)
+                    else:
+                        dest.unlink(missing_ok=True)
+                raise
+    except BaseException:
+        print(f"Incomplete screenshot work retained for inspection: {stage}", file=sys.stderr)
+        raise
+    try:
+        shutil.rmtree(stage)
+    except OSError as exc:
+        print(f"Could not remove completed staging directory {stage}: {exc}", file=sys.stderr)
+    return final_outputs
+
 def write_upload_manifest(output_root, outputs):
     if not outputs:
         return None
@@ -1187,20 +1354,9 @@ def main():
     if not args.config and "--background" not in explicit_options:
         background_colors = prompt_for_background(background_colors)
 
-    total = 0
-    outputs = []
-    for scoped_root, copy in scoped_builds:
-        scoped_args = argparse.Namespace(**vars(args))
-        scoped_args.output_root = scoped_root
-        for kind, target_size in expand_export_targets(args.kind):
-            built = process_kind(scoped_args, jobs, kind, background_colors, target_size=target_size, template=args.template, copy=copy)
-            outputs.extend(built)
-            total += len(built)
-    require_outputs(outputs, jobs, kinds)
-    write_review_manifest(args.output_root, outputs)
-    write_contact_sheet(args.output_root, outputs)
-    write_upload_manifest(args.output_root, outputs)
-    print(f"Done: {total} screenshots")
+    outputs = build_complete_set(args, jobs, scoped_builds, expand_export_targets(args.kind),
+                                 background_colors, args.template, process=process_kind)
+    print(f"Done: {len(outputs)} screenshots")
 
 
 if __name__ == "__main__":

@@ -11,13 +11,14 @@ from asc_creative import (
 from asc_mac_desktop import bundle_name, is_bundle
 from asc_screens import (
     collect_jobs,
+    build_complete_set,
     default_frames_bin,
     needs_frames,
     preflight_mac_desktop,
     process_kind,
     require_frames_bin,
-    require_final_outputs_distinct_from_sources,
     require_outputs,
+    require_final_outputs_distinct_from_sources,
     resolve_background_palette,
     require_unique_output_names,
     resolve_localized_builds,
@@ -252,21 +253,9 @@ def main():
     )
     preflight_mac_desktop(args, jobs, resolved_kinds)
 
-    total = 0
-    outputs = []
-    for scoped_root, copy in scoped_builds:
-        scoped_args = Namespace(**vars(args))
-        scoped_args.output_root = scoped_root
-        for kind in kinds:
-            for resolved_kind, target_size in expand_export_targets(kind):
-                built = process_kind(scoped_args, jobs, resolved_kind, background_colors, target_size=target_size, template=template, copy=copy)
-                outputs.extend(built)
-                total += len(built)
-    require_outputs(outputs, jobs, resolved_kinds)
-    write_review_manifest(output_root, outputs)
-    write_contact_sheet(output_root, outputs)
-    write_upload_manifest(output_root, outputs)
-    print(f"Done: {total} screenshots")
+    targets = [target for kind in kinds for target in expand_export_targets(kind)]
+    outputs = build_complete_set(args, jobs, scoped_builds, targets, background_colors, template, process=process_kind)
+    print(f"Done: {len(outputs)} screenshots")
 
 
 if __name__ == "__main__":

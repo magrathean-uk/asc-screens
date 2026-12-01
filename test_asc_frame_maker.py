@@ -643,15 +643,24 @@ class AscFrameMakerTests(unittest.TestCase):
             (root / "mac").mkdir()
             (root / "mac" / "01.png").touch()
             (root / "asc_out" / "mac").mkdir(parents=True)
-            (root / "asc_out" / "mac" / "01.png").touch()
+            final = root / "asc_out" / "mac" / "01.png"
+            final.write_bytes(b"previous final")
+
+            def render(args, jobs, kind, *_args, **_kwargs):
+                staged = Path(args.output_root) / kind / "01.png"
+                staged.parent.mkdir(parents=True)
+                staged.write_bytes(b"new final")
+                return [staged]
+
             argv = ["asc-screens", str(root), "--kind", "mac", "--background", "#101010,#202020,#303030", "--mac-style", "fill",
                     "--output-root", str(root / "asc_out")]
             with patch("sys.argv", argv), \
                     patch("asc_screens.shutil.which", return_value="/usr/bin/magick"), \
                     patch("asc_screens.require_frames_bin", side_effect=AssertionError("frames checked")), \
                     patch("asc_screens.prompt_for_background", side_effect=AssertionError("prompted")), \
-                    patch("asc_screens.process_kind", return_value=[root / "asc_out" / "mac" / "01.png"]) as process_kind_mock:
+                    patch("asc_screens.process_kind", side_effect=render) as process_kind_mock:
                 asc_screens.main()
+            self.assertEqual(final.read_bytes(), b"new final")
 
         self.assertEqual(process_kind_mock.call_args.args[2], "mac")
         self.assertEqual(process_kind_mock.call_args.args[3][0], "#101010")

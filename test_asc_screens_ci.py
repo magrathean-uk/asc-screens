@@ -5,6 +5,8 @@ import io
 import json
 import shutil
 import subprocess
+import threading
+import types
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -37,6 +39,185 @@ def seal(out, manifest):
 
 
 class AscScreensCiTests(unittest.TestCase):
+    def test_partial_frame_failure_preserves_complete_handoff_and_stops_ci(self):
+        import asc_screens
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "shots" / "iphone"
+            source.mkdir(parents=True)
+            for name in ("01.png", "02.png"):
+                (source / name).write_bytes(("original " + name).encode())
+            out = root / "out"
+            family = out / "iphone"
+            family.mkdir(parents=True)
+            for name in ("01.png", "02.png"):
+                (family / name).write_bytes(("old " + name).encode())
+            with patch.dict("os.environ", {RUN_ID_ENV: "previous-complete-run"}):
+                manifest = asc_screens.write_upload_manifest(out, [family / "01.png", family / "02.png"])
+            previous = manifest.read_bytes()
+            previous_images = [(family / name).read_bytes() for name in ("01.png", "02.png")]
+            (root / "asc-screens.json").write_text(json.dumps({
+                "source": "shots", "output_root": "out", "kind": "iphone", "validate": False
+            }))
+            config_file = root / ".asc-screens-ci.json"
+            config_file.write_text(json.dumps({"app_id": "123", "version": "1.2.3",
+                                               "asc_screens_config": "asc-screens.json"}))
+            config = load_ci_config(config_file)
+            cache = root / "cache"
+            calls, frames, build_exit = [], [], []
+            errors = io.StringIO()
+
+            def frame(cmd):
+                frames.append(Path(cmd[-1]).name)
+                if Path(cmd[-1]).name == "02.png":
+                    raise subprocess.CalledProcessError(1, cmd, stderr="synthetic failure")
+                (Path(cmd[3]) / "01_framed.png").write_bytes(b"frame")
+
+            def composite(kind, source_path, framed, output_dir, *args, **kwargs):
+                output_dir.mkdir(parents=True, exist_ok=True)
+                output = asc_screens.output_path_for_source(output_dir, source_path)
+                output.write_bytes(b"new rendered image")
+                return output
+
+            def runner(cmd, **kwargs):
+                calls.append(cmd)
+                if cmd[0] != "asc-screens":
+                    return AscScreensCiTests().fake_asc_runner([])(cmd, **kwargs)
+                with patch("sys.argv", cmd), patch.dict("os.environ", kwargs["env"], clear=True):
+                    try:
+                        asc_screens.main()
+                    except SystemExit as exc:
+                        build_exit.append(exc.code)
+                        raise subprocess.CalledProcessError(1, cmd) from exc
+                build_exit.append(0)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            failure = None
+            with patch("subprocess.run", side_effect=AssertionError("external process forbidden")), \
+                    patch("asc_screens.shutil.which", return_value="/fake/magick"), \
+                    patch("asc_screens.require_frames_bin", return_value=Path("/fake/frames")), \
+                    patch("asc_screens.run", side_effect=frame), \
+                    patch("asc_screens.composite", side_effect=composite), \
+                    patch("sys.stderr", errors), patch("sys.stdout", new_callable=io.StringIO):
+                try:
+                    run_ci(config, cache_dir=cache, runner=runner)
+                except (SystemExit, subprocess.CalledProcessError) as exc:
+                    failure = str(exc)
+
+            # Establish that both sources reached the fake framer and no real command ran.
+            self.assertEqual(frames, ["01.png", "02.png"])
+            self.assertEqual([(source / name).read_bytes() for name in ("01.png", "02.png")],
+                             [b"original 01.png", b"original 02.png"])
+            observed = (f"builder exit={build_exit}, CI error={failure!r}, "
+                        f"manifest preserved={manifest.read_bytes() == previous}, "
+                        f"ASC calls={[cmd for cmd in calls if cmd[0] == 'asc']}, "
+                        f"marker={cache.exists()}, stderr={errors.getvalue()!r}")
+            with self.subTest("builder fails"):
+                self.assertEqual(len(build_exit), 1, observed)
+                self.assertTrue(build_exit[0], observed)
+            with self.subTest("missing source named"):
+                self.assertIn("02.png", errors.getvalue() + (failure or ""), observed)
+            with self.subTest("previous handoff preserved"):
+                self.assertEqual(manifest.read_bytes(), previous, observed)
+            with self.subTest("previous images preserved"):
+                self.assertEqual([(family / name).read_bytes() for name in ("01.png", "02.png")], previous_images, observed)
+            with self.subTest("no ASC calls"):
+                self.assertEqual([cmd for cmd in calls if cmd[0] == "asc"], [], observed)
+            with self.subTest("no completion marker"):
+                self.assertFalse(cache.exists() and list(cache.glob("*.done")), observed)
+
+    def test_promotion_lock_serializes_aliases_and_releases(self):
+        import asc_screens
+
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp) / "out" / "_framed"
+            directory.mkdir(parents=True)
+            waiting, entered = threading.Event(), threading.Event()
+
+            def contender():
+                waiting.set()
+                with asc_screens.promotion_lock(directory.parent / ".." / "out" / "_framed"):
+                    entered.set()
+
+            with asc_screens.promotion_lock(directory):
+                thread = threading.Thread(target=contender)
+                thread.start()
+                self.assertTrue(waiting.wait(2))
+                self.assertFalse(entered.wait(0.1))
+            thread.join(2)
+            self.assertFalse(thread.is_alive())
+            self.assertTrue(entered.is_set())
+            with asc_screens.promotion_lock(directory):
+                pass
+
+    def test_promotion_lock_uses_windows_byte_lock_when_fcntl_is_unavailable(self):
+        import asc_screens
+
+        calls = []
+        fake = types.SimpleNamespace(LK_LOCK=1, LK_UNLCK=2,
+                                     locking=lambda fd, mode, size: calls.append((mode, size)))
+        with TemporaryDirectory() as tmp, patch.dict("sys.modules", {"fcntl": None, "msvcrt": fake}):
+            with asc_screens.promotion_lock(Path(tmp)):
+                self.assertEqual(calls, [(fake.LK_LOCK, 1)])
+            self.assertEqual(calls, [(fake.LK_LOCK, 1), (fake.LK_UNLCK, 1)])
+
+    def test_fresh_partial_and_interrupted_builds_keep_only_incomplete_work(self):
+        import asc_screens
+
+        for interruption, previous in ((False, False), (True, False), (True, True)):
+            with self.subTest(interruption=interruption, previous=previous), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                source = root / "shots" / "iphone"
+                source.mkdir(parents=True)
+                for name in ("01.png", "02.png"):
+                    (source / name).write_bytes(("original " + name).encode())
+                out = root / "out"
+                if previous:
+                    (out / "iphone").mkdir(parents=True)
+                    (out / "iphone" / "01.png").write_bytes(b"old first")
+                    (out / "iphone" / "02.png").write_bytes(b"old second")
+                    (out / "asc_upload.json").write_bytes(b"old manifest")
+                errors = io.StringIO()
+
+                def frame(cmd):
+                    name = Path(cmd[-1]).name
+                    if name == "02.png" and not interruption:
+                        raise subprocess.CalledProcessError(1, cmd, stderr="synthetic failure")
+                    (Path(cmd[3]) / (Path(name).stem + "_framed.png")).write_bytes(b"frame")
+
+                def composite(kind, source_path, framed, output_dir, *args, **kwargs):
+                    if source_path.name == "02.png":
+                        raise KeyboardInterrupt()
+                    output_dir.mkdir(parents=True, exist_ok=True)
+                    output = asc_screens.output_path_for_source(output_dir, source_path)
+                    output.write_bytes(b"partial")
+                    return output
+
+                with patch("subprocess.run", side_effect=AssertionError("external process forbidden")), \
+                        patch("asc_screens.shutil.which", return_value="/fake/magick"), \
+                        patch("asc_screens.require_frames_bin", return_value=Path("/fake/frames")), \
+                        patch("asc_screens.run", side_effect=frame), \
+                        patch("asc_screens.composite", side_effect=composite), \
+                        patch("sys.stderr", errors), patch("sys.stdout", new_callable=io.StringIO), \
+                        patch("sys.argv", ["asc-screens", str(root / "shots"), "--kind", "iphone",
+                                           "--output-root", str(out), "--no-validate", "--background", "#000000"]):
+                    with self.assertRaises(KeyboardInterrupt if interruption else SystemExit):
+                        asc_screens.main()
+                if previous:
+                    self.assertEqual((out / "asc_upload.json").read_bytes(), b"old manifest")
+                    self.assertEqual((out / "iphone" / "01.png").read_bytes(), b"old first")
+                    self.assertEqual((out / "iphone" / "02.png").read_bytes(), b"old second")
+                else:
+                    self.assertFalse((out / "asc_upload.json").exists())
+                    self.assertFalse((out / "iphone" / "01.png").exists())
+                self.assertEqual(len(list((out / "_framed").glob("incomplete-*/iphone/01.png"))), 1)
+                self.assertEqual(asc_screens.collect_jobs(out / "_framed"), [])
+                self.assertEqual([(source / name).read_bytes() for name in ("01.png", "02.png")],
+                                 [b"original 01.png", b"original 02.png"])
+                if not interruption:
+                    self.assertIn("02.png", errors.getvalue())
+
     def test_shared_renderer_update_invalidates_existing_completion_key(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / ".asc-screens-ci.json"
@@ -785,10 +966,14 @@ class ManifestContentBindingTests(unittest.TestCase):
         out = root / "out"
         shot = out / "iphone" / "01.png"
 
-        def render(*args, **kwargs):
-            shot.parent.mkdir(parents=True, exist_ok=True)
-            shot.write_bytes(content)
-            return [shot]
+        def render(args, *unused, **kwargs):
+            staged = Path(args.output_root) / "iphone" / "01.png"
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            staged.write_bytes(content)
+            intermediate = Path(args.output_root) / "_framed" / "iphone" / "01_framed.png"
+            intermediate.parent.mkdir(parents=True, exist_ok=True)
+            intermediate.write_bytes(b"frame " + content)
+            return [staged]
 
         argv = ["asc-screens", str(source), "--kind", "iphone", "--background", "#101010,#202020,#303030",
                 "--output-root", str(out)]
@@ -800,24 +985,22 @@ class ManifestContentBindingTests(unittest.TestCase):
             asc_screens.main()
         return out
 
-    def test_failed_rebuild_that_changed_a_screenshot_is_refused_by_dry_run_and_upload(self):
+    def test_failed_promotion_restores_the_previous_handoff(self):
+        import asc_screens
+
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             out = self.build_screenshots(root, b"red")
             config = self.config_for(root)
+            previous = {name: (out / name).read_bytes() for name in
+                        ("iphone/01.png", "_framed/iphone/01_framed.png", "asc_review.json",
+                         "asc_review.html", "asc_upload.json")}
+            self.assertEqual(previous["_framed/iphone/01_framed.png"], b"frame red")
+            with patch("asc_screens.write_contact_sheet", side_effect=OSError("synthetic write failure")):
+                with self.assertRaisesRegex(OSError, "synthetic write failure"):
+                    self.build_screenshots(root, b"blue")
+            self.assertEqual({name: (out / name).read_bytes() for name in previous}, previous)
             self.assertTrue(run_ci(config, dry_run=True)["commands"])
-            # The rebuild renders blue into the same final path, then fails writing the contact sheet.
-            (out / "asc_review.html").unlink()
-            (out / "asc_review.html").mkdir()
-            with self.assertRaises((IsADirectoryError, PermissionError)):
-                self.build_screenshots(root, b"blue")
-            self.assertEqual((out / "iphone" / "01.png").read_bytes(), b"blue")
-            calls = []
-            with self.assertRaisesRegex(SystemExit, r"01\.png.*changed since the manifest"):
-                run_ci(config, dry_run=True)
-            with self.assertRaisesRegex(SystemExit, r"01\.png.*changed since the manifest"):
-                upload_screenshots(config, runner=self.runner(calls))
-            self.assertEqual(calls, [])
 
     def test_screenshot_manifest_entry_without_a_hash_is_refused_with_a_rebuild_message(self):
         with TemporaryDirectory() as tmp:
