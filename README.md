@@ -235,7 +235,7 @@ Use `--check` to validate an existing directory of screenshot files without fram
 asc-screens --check ./existing-screenshots
 ```
 
-Pass an export directory explicitly, for example `asc-screens --check ./asc_out/iphone`, to check its final images. Framing intermediates under `_framed` are excluded. Check mode classifies by dimensions even when named device folders were used for rendering. An empty selection fails.
+Pass an export directory explicitly, for example `asc-screens --check ./asc_out/iphone`, to check its final images. When there is an upload manifest, the check uses its device families and reports any missing selected files. For raw captures, it infers the family from image dimensions. The check excludes framing intermediates under `_framed` and fails for an empty selection.
 
 Validation accepts PNG, JPG, and JPEG files only. It checks the local target table and rejects PNG transparency. The table contains these portrait iPhone/iPad dimensions and their landscape reversals, plus the listed Mac sizes:
 
