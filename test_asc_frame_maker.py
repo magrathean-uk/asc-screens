@@ -127,6 +127,126 @@ class AscFrameMakerTests(unittest.TestCase):
         self.assertEqual(summary.passed, 1)
         self.assertEqual(summary.failed, 1)
 
+    def test_staged_outputs_are_validated_and_failure_prevents_publication(self):
+        import asc_screens
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sources = [root / "source" / f"0{i}.png" for i in (1, 2)]
+            for source in sources:
+                source.parent.mkdir(exist_ok=True)
+                source.write_bytes(b"capture")
+            out = root / "asc_out"
+            out.mkdir()
+            manifest = out / "asc_upload.json"
+            manifest.write_bytes(b"old manifest")
+            args = Namespace(output_root=out, frames_bin="frames", frame_color="Silver", validate=True)
+            jobs = [ImageJob(source, "iphone") for source in sources]
+            def composite_stub(kind, source, frame, output_dir, colors, **kwargs):
+                output_dir.mkdir(parents=True, exist_ok=True)
+                output = output_dir / source.name
+                output.write_bytes(b"output")
+                return output
+            report = lambda path, kind: asc_screens.ValidationReport(path, False, ("invalid",), (1, 1))
+            with patch("asc_screens.frame_inputs", return_value=[(p, p) for p in sources]), \
+                    patch("asc_screens.composite", side_effect=composite_stub), \
+                    patch("asc_screens.validate_screenshot_file", side_effect=report), \
+                    patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                with self.assertRaises(SystemExit):
+                    asc_screens.build_complete_set(args, jobs, [(out, {})], [("iphone", None)], [], "plain")
+            self.assertIn("Validated 2 screenshot(s): 0 ok, 2 failed", stdout.getvalue())
+            self.assertEqual(manifest.read_bytes(), b"old manifest")
+            self.assertFalse((out / "iphone").exists())
+
+    def test_explicit_generated_check_uses_manifest_and_reports_missing(self):
+        import asc_screens
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "asc_out"
+            family = root / "iphone"
+            family.mkdir(parents=True)
+            for name in ("01.png", "02.png", "stale.png"):
+                (family / name).write_bytes(b"fixture")
+            (family / "_framed").mkdir()
+            (family / "_framed" / "intermediate.png").touch()
+            (root / "asc_upload.json").write_text(json.dumps({"locales": {"default": {"iphone": [
+                {"filename": "01.png", "path": "/outside/not-used.png"}, {"filename": "02.png"}]}}}))
+            seen = []
+            def validator(path, kind):
+                seen.append(path)
+                return asc_screens.ValidationReport(path, True, (), (1320, 2868))
+            with patch("asc_screens.image_size", return_value=(1320, 2868)), \
+                    patch("asc_screens.validate_output_dir", side_effect=lambda directory, kind, files: asc_screens.ValidationSummary(
+                        len(files), len(files), 0, tuple(validator(p, kind) for p in files))):
+                self.assertEqual(asc_screens.validate_existing_images(family), 0)
+                self.assertEqual(seen, [family / "01.png", family / "02.png"])
+                (family / "02.png").unlink()
+                with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                    self.assertEqual(asc_screens.validate_existing_images(family), 1)
+                    self.assertIn("02.png", stderr.getvalue())
+
+    def test_explicit_generated_check_without_manifest_excludes_intermediates(self):
+        import asc_screens
+        with TemporaryDirectory() as tmp:
+            family = Path(tmp) / "asc_out" / "iphone"
+            framed = family / "_framed"
+            framed.mkdir(parents=True)
+            for path in (family / "01.png", family / "02.png", framed / "extra.png"):
+                path.touch()
+            with patch("asc_screens.image_size", return_value=(1320, 2868)), \
+                    patch("asc_screens.validate_output_dir", return_value=asc_screens.ValidationSummary(2, 2, 0, ())) as validate:
+                self.assertEqual(asc_screens.validate_existing_images(family), 0)
+                self.assertEqual(validate.call_args.kwargs["files"], [family / "01.png", family / "02.png"])
+
+    def test_manifest_check_rejects_escaping_filename(self):
+        import asc_screens
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "asc_out"
+            root.mkdir()
+            (root / "asc_upload.json").write_text(json.dumps({"locales": {"default": {"iphone": [
+                {"filename": "../outside.png"}]}}}))
+            with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                self.assertEqual(asc_screens.validate_existing_images(root), 1)
+                self.assertIn("invalid filename", stderr.getvalue())
+
+    def test_raw_subtree_ignores_unrelated_ancestor_manifest(self):
+        import asc_screens
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "out"
+            raw = root / "captures"
+            raw.mkdir(parents=True)
+            capture = raw / "shot.png"
+            capture.touch()
+            (root / "asc_upload.json").write_text(json.dumps({"locales": {"default": {"iphone": [
+                {"filename": "final.png"}]}}}))
+            with patch("asc_screens.image_size", return_value=(1320, 2868)), \
+                    patch("asc_screens.validate_output_dir", return_value=asc_screens.ValidationSummary(1, 1, 0, ())) as validate:
+                self.assertEqual(asc_screens.validate_existing_images(raw), 0)
+                self.assertEqual(validate.call_args.kwargs["files"], [capture])
+
+    def test_manifest_check_ignores_intermediates_and_duplicate_entries(self):
+        import asc_screens
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "asc_out"
+            (root / "iphone").mkdir(parents=True)
+            (root / "iphone" / "final.png").touch()
+            (root / "_framed" / "iphone").mkdir(parents=True)
+            (root / "_framed" / "iphone" / "extra.png").touch()
+            (root / "asc_upload.json").write_text(json.dumps({"locales": {
+                "default": {"iphone": [{"filename": "final.png"}, {"filename": "final.png"}]},
+                "_framed": {"iphone": [{"filename": "extra.png"}]}}}))
+            with patch("asc_screens.image_size", return_value=(1320, 2868)), \
+                    patch("asc_screens.validate_output_dir", return_value=asc_screens.ValidationSummary(1, 1, 0, ())) as validate:
+                self.assertEqual(asc_screens.validate_existing_images(root), 0)
+                self.assertEqual(validate.call_args.kwargs["files"], [root / "iphone" / "final.png"])
+
+    def test_empty_explicit_generated_check_returns_one(self):
+        import asc_screens
+        with TemporaryDirectory() as tmp:
+            family = Path(tmp) / "asc_out" / "iphone"
+            family.mkdir(parents=True)
+            self.assertEqual(asc_screens.validate_existing_images(family), 1)
+
     def test_expand_kind_selection_for_iphone_latest(self):
         self.assertEqual(expand_export_targets("iphone-latest"), [("iphone", (1320, 2868))])
 

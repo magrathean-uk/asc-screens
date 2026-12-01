@@ -384,7 +384,9 @@ def validate_screenshot_file(path, kind, size_reader=image_size, alpha_reader=ha
     return ValidationReport(path=path, ok=not problems, problems=tuple(problems), detected_size=(width, height))
 
 
-def validate_output_dir(output_dir, kind=None, files=None, validator=validate_screenshot_file):
+def validate_output_dir(output_dir, kind=None, files=None, validator=None):
+    if validator is None:
+        validator = validate_screenshot_file
     if kind is None:
         kind = Path(output_dir).name
     selected = files if files is not None else [path for path in list_pngs_recursive(Path(output_dir)) if path.suffix.lower() in VALIDATION_EXTENSIONS]
@@ -529,8 +531,8 @@ def composite(kind, source, framed, output_dir, background_colors, target_size=N
     return output
 
 
-def validate(output_dir, kind):
-    summary = validate_output_dir(output_dir, kind=kind)
+def validate(output_dir, kind, files=None):
+    summary = validate_output_dir(output_dir, kind=kind, files=files)
     return print_validation_summary(summary)
 
 
@@ -558,7 +560,8 @@ def process_kind(args, jobs, kind, background_colors, target_size=None, template
             detail = exc.stderr.strip() if getattr(exc, "stderr", None) else "composite command failed"
             print(f"Skip {source}: {detail}", file=sys.stderr)
     if args.validate and outputs:
-        validate(output_dir, kind)
+        if validate(output_dir, kind, outputs):
+            raise SystemExit(1)
     return outputs
 
 
@@ -601,7 +604,8 @@ def process_mac(args, jobs, target_size=None, background_colors=None):
             continue
         outputs.append(output)
     if args.validate and outputs:
-        validate(output_dir, "mac")
+        if validate(output_dir, "mac", outputs):
+            raise SystemExit(1)
     return outputs
 
 
@@ -721,7 +725,8 @@ def process_mac_desktop(args, jobs, target_size=None, background_colors=None):
         outputs.append(composite("mac", source, device, output_dir, background_colors or DEFAULT_BACKGROUND,
                                  target_size=output_size, copy={"title": "", "subtitle": ""}))
     if args.validate and outputs:
-        validate(output_dir, "mac")
+        if validate(output_dir, "mac", outputs):
+            raise SystemExit(1)
     return outputs
 
 
@@ -781,12 +786,70 @@ def process_app_preview(source, output_root, size=(886, 1920), fps=30, max_durat
     return output
 
 
+def manifest_check_files(source, root):
+    """Reconstruct selected paths from manifest fields, never its stored paths."""
+    try:
+        payload = json.loads((root / "asc_upload.json").read_text(encoding="utf-8"))
+        locales = payload["locales"]
+        if not isinstance(locales, dict):
+            raise ValueError("invalid locales")
+        selected = []
+        for locale, families in locales.items():
+            if not isinstance(locale, str) or (locale != "default" and Path(locale).name != locale):
+                raise ValueError("invalid locale")
+            if not isinstance(families, dict):
+                raise ValueError("invalid families")
+            for family, entries in families.items():
+                if family not in ("iphone", "ipad", "mac") or not isinstance(entries, list):
+                    raise ValueError("invalid family")
+                for entry in entries:
+                    filename = entry["filename"]
+                    if not isinstance(filename, str) or Path(filename).name != filename or filename in ("", ".", ".."):
+                        raise ValueError("invalid filename")
+                    path = root / family / filename if locale == "default" else root / locale / family / filename
+                    if "_framed" in path.relative_to(root).parts or not path.is_relative_to(source):
+                        continue
+                    if not path.resolve().is_relative_to(source.resolve()):
+                        raise ValueError(f"selected path escapes export: {path}")
+                    selected.append(path)
+        missing = [path for path in selected if not path.is_file()]
+        if missing:
+            raise ValueError("missing selected screenshot(s): " + ", ".join(map(str, missing)))
+        return list(dict.fromkeys(selected))
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise SystemExit(f"Cannot check upload manifest: {exc}") from exc
+
+
 def validate_existing_images(source):
-    jobs = collect_jobs(source)
-    if not jobs:
+    source = Path(source).absolute()
+    # The upload layout is root/family/file or root/locale/family/file.
+    manifest_root = next((root for root in (source, *list(source.parents)[:2])
+                          if (root / "asc_upload.json").is_file()), None)
+    selected = None
+    if manifest_root:
+        relative = source.relative_to(manifest_root)
+        export_target = (source == manifest_root or "asc_out" in source.parts
+                         or any(part in ("iphone", "ipad", "mac", "_framed") for part in relative.parts))
+        try:
+            manifest_files = manifest_check_files(source, manifest_root)
+            if manifest_files or export_target:
+                selected = manifest_files
+        except SystemExit as exc:
+            if export_target:
+                print(exc, file=sys.stderr)
+                return 1
+    if selected is None and "asc_out" in source.parts:
+        # Explicitly selected generated roots are valid check targets; intermediates are not.
+        selected = sorted(path for path in source.rglob("*")
+                          if path.is_file() and path.suffix.lower() in SCREENSHOT_EXTENSIONS
+                          and "_framed" not in path.relative_to(source).parts)
+        if "_framed" in source.parts:
+            selected = []
+    elif selected is None:
+        selected = [job.source for job in collect_jobs(source)]
+    if not selected:
         print("No screenshots found. Use PNG, JPG, JPEG, HEIC, HEIF, TIF, or TIFF.")
         return 1
-    selected = [job.source for job in jobs]
     exit_code = 0
     for kind in ("iphone", "ipad", "mac"):
         files = [path for path in selected if classify_device_from_size(*image_size(path)) == kind]
