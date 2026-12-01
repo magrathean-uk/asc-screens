@@ -226,8 +226,8 @@ Images go under `asc_out/<family>/`, or `asc_out/<locale>/<family>/` with locale
 - `asc_review.html`, a visual contact sheet;
 - `asc_review.json`, an ordered review manifest;
 - `asc_upload.json`, grouped by locale and device family for an upload tool, with a `sha256` per
-  screenshot that upload preflight checks. Both manifests are replaced atomically (a symlink is
-  replaced, not followed).
+  screenshot that upload preflight checks. The renderer replaces each JSON manifest atomically
+  and refuses existing manifest symlinks.
 
 Use `--check` to validate an existing directory of screenshot files without framing:
 
@@ -235,7 +235,7 @@ Use `--check` to validate an existing directory of screenshot files without fram
 asc-screens --check ./existing-screenshots
 ```
 
-Pass an export directory explicitly, for example `asc-screens --check ./asc_out/iphone`, to check its final images. Framing intermediates under `_framed` are excluded. Check mode classifies by dimensions even when named device folders were used for rendering; an empty selection fails.
+Pass an export directory explicitly, for example `asc-screens --check ./asc_out/iphone`, to check its final images. Framing intermediates under `_framed` are excluded. Check mode classifies by dimensions even when named device folders were used for rendering. An empty selection fails.
 
 Validation accepts PNG, JPG, and JPEG files only. It checks the local target table and rejects PNG transparency. The table contains these portrait iPhone/iPad dimensions and their landscape reversals, plus the listed Mac sizes:
 
@@ -243,7 +243,7 @@ Validation accepts PNG, JPG, and JPEG files only. It checks the local target tab
 - iPad: `1488x2266`, `1668x2420`, `2048x2732`, `2064x2752`;
 - Mac: `1280x800`, `1440x900`, `2560x1600`, `2880x1800`.
 
-Inspect the output count and contact sheet after a run. Some frame or composite failures are skipped. Two inputs for the same device with the same filename stem stop the run before rendering, because they would write the same output file. The renderer does not clear old output files. Local checks do not establish current App Store submission acceptance.
+Inspect the output count and contact sheet after a run. A failed or interrupted render preserves the previous complete set and its manifests. If some images rendered, the error names the incomplete work directory under `_framed` for inspection. Two inputs for the same device with the same filename stem stop the run before rendering, because they would write the same output file. Choose a fresh output directory if old files from an earlier selection would conflict with the new set. Local checks do not establish current App Store submission acceptance.
 
 ### App-preview video
 
@@ -465,8 +465,8 @@ cannot hand off screenshots the manifest did not list; rebuild to fix it.
 
 The CI modes have distinct effects:
 
-- `--fingerprint-only` prints the cache key and may write `GITHUB_OUTPUT`; it does not build, authenticate or upload.
-- `--dry-run` validates the existing local upload manifest and prints a plan; it does not build, authenticate or upload.
+- `--fingerprint-only` prints the cache key and may write `GITHUB_OUTPUT`. It stops before building or contacting App Store Connect.
+- `--dry-run` validates the existing local upload manifest and prints a local plan.
 - A normal run skips a matching marker, otherwise builds and replaces the configured remote screenshot sets. `--force` bypasses the marker.
 
 Print the cache key without building or uploading:
