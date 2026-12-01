@@ -55,6 +55,38 @@ from asc_screens import (
 
 
 class AscFrameMakerTests(unittest.TestCase):
+    def test_interrupted_build_stages_inside_effective_symlinked_output_root(self):
+        import asc_screens
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            child = root / "actual" / "child"
+            child.mkdir(parents=True)
+            link = root / "link"
+            link.symlink_to(child, target_is_directory=True)
+            output = link / ".." / "out"
+            args = Namespace(output_root=output, mac_style="fill")
+            capture = root / "capture.png"
+            capture.write_bytes(b"original")
+            jobs = [ImageJob(capture, "mac")]
+            builds = [(output, None)]
+            targets = [("mac", (2880, 1800))]
+
+            def interrupt_render(scoped_args, *_args, **_kwargs):
+                stage = Path(scoped_args.output_root)
+                stage.mkdir(parents=True, exist_ok=True)
+                (stage / "fixture.txt").write_text("started", encoding="utf-8")
+                raise KeyboardInterrupt
+
+            asc_screens.preflight_screenshot_destinations(args, jobs, builds, targets)
+            with self.assertRaises(KeyboardInterrupt):
+                asc_screens.build_complete_set(args, jobs, builds, targets, [], "plain", process=interrupt_render)
+            self.assertFalse((root / "out").exists())
+            staged_files = list((root / "actual" / "out" / "_framed").glob("incomplete-*/fixture.txt"))
+            self.assertEqual(len(staged_files), 1)
+            self.assertEqual(staged_files[0].read_text(encoding="utf-8"), "started")
+            self.assertEqual(capture.read_bytes(), b"original")
+
     def test_target_for_kind(self):
         self.assertEqual(target_for_kind("iphone"), (1320, 2868))
         self.assertEqual(target_for_kind("ipad"), (2064, 2752))
@@ -1164,6 +1196,108 @@ class AscFrameMakerTests(unittest.TestCase):
             (work / "desktop-2880x1800.json").unlink()
             preflight_screenshot_destinations(args, [ImageJob(source, "mac")], scoped,
                                                [("mac", (2880, 1800))])
+
+    def test_preflight_rejects_unicode_normalised_collisions(self):
+        from argparse import Namespace
+        from asc_screens import preflight_screenshot_destinations, require_unique_output_names
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "capture.png"
+            source.write_bytes(b"original")
+            out = root / "out"
+            args = Namespace(output_root=out, mac_style="fill")
+            with self.assertRaisesRegex(SystemExit, "Colliding locale"):
+                preflight_screenshot_destinations(args, [ImageJob(source, "mac")],
+                    [(out / "é", {}), (out / "e\u0301", {})], [("mac", (1280, 800))])
+            with self.assertRaises(SystemExit):
+                require_unique_output_names([ImageJob(root / "é.png", "mac"),
+                                             ImageJob(root / "e\u0301.jpg", "mac")])
+            self.assertFalse(out.exists())
+            self.assertEqual(source.read_bytes(), b"original")
+
+    def test_preflight_protects_path_resolved_frames_executable(self):
+        from argparse import Namespace
+        from asc_screens import preflight_screenshot_destinations
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "capture.png"
+            source.write_bytes(b"original")
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            frames = bin_dir / "frames"
+            frames.write_bytes(b"executable")
+            frames.chmod(0o755)
+            out = root / "out"
+            out.mkdir()
+            os.link(frames, out / "asc_review.json")
+            args = Namespace(output_root=out, frames_bin="frames", mac_style="fill")
+            with patch.dict(os.environ, {"PATH": str(bin_dir)}), self.assertRaises(SystemExit):
+                preflight_screenshot_destinations(args, [ImageJob(source, "iphone")],
+                                                   [(out, None)], [("iphone", (1320, 2868))])
+            self.assertEqual(frames.read_bytes(), b"executable")
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertFalse((out / "_framed").exists())
+
+    def test_mac_preflight_ignores_unrelated_stale_symlink_and_unused_frames_token(self):
+        from argparse import Namespace
+        from asc_screens import preflight_screenshot_destinations
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "capture.png"
+            source.write_bytes(b"original")
+            out = root / "frames"
+            work = out / "_framed" / "mac"
+            work.mkdir(parents=True)
+            (work / "stale.png").symlink_to(source)
+            with patch("asc_screens.find_frames_bin", side_effect=AssertionError("Frames not needed")):
+                preflight_screenshot_destinations(
+                    Namespace(output_root=out, frames_bin=str(out), mac_style="fill"),
+                    [ImageJob(source, "mac")], [(out, None)], [("mac", (2880, 1800))])
+            with patch("asc_screens.find_frames_bin", side_effect=AssertionError("Frames not needed")):
+                preflight_screenshot_destinations(
+                    Namespace(output_root=out, frames_bin=str(out), mac_style="desktop"),
+                    [ImageJob(source, "mac")], [(out, None)], [("mac", (2880, 1800))])
+            self.assertEqual(source.read_bytes(), b"original")
+
+    def test_mac_preflight_rejects_wrong_types_for_known_destinations(self):
+        from argparse import Namespace
+        from asc_mac_desktop import MACBOOK_SCREEN, renderer_script_path, renderer_spec_path
+        from asc_screens import mac_raw_path, mac_wallpaper_path, preflight_screenshot_destinations
+
+        for style in ("desktop", "framed"):
+            for blocked in ("wallpaper", "raw", "script", "spec", "screens"):
+                if blocked == "screens" and style != "framed":
+                    continue
+                with self.subTest(style=style, blocked=blocked), TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    source = root / "capture.png"
+                    source.write_bytes(b"original")
+                    out = root / "out"
+                    work = out / "en-GB" / "_framed" / "mac"
+                    work.mkdir(parents=True)
+                    size = MACBOOK_SCREEN if style == "framed" else (2880, 1800)
+                    paths = {"wallpaper": mac_wallpaper_path(work, size),
+                             "raw": mac_raw_path(work, source),
+                             "script": renderer_script_path(work),
+                             "spec": renderer_spec_path(work, *size),
+                             "screens": work / "screens"}
+                    target = paths[blocked]
+                    if blocked == "screens":
+                        target.write_bytes(b"existing file")
+                    else:
+                        target.mkdir()
+                    prior = out / "asc_upload.json"
+                    prior.write_bytes(b"previous manifest")
+                    with self.assertRaises(SystemExit):
+                        preflight_screenshot_destinations(
+                            Namespace(output_root=out, mac_style=style), [ImageJob(source, "mac")],
+                            [(out / "en-GB", {})], [("mac", (2880, 1800))])
+                    self.assertEqual(source.read_bytes(), b"original")
+                    self.assertEqual(prior.read_bytes(), b"previous manifest")
+                    self.assertFalse((out / "_framed").exists())
 
     def test_zero_output_build_fails_and_keeps_the_previous_upload_manifest(self):
         import asc_screens

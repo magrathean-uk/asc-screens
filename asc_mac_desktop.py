@@ -287,10 +287,18 @@ def rewrite_replay_paths(spec_path, stage_root, output_root):
     spec_path.write_text(json.dumps(spec, indent=2), encoding="utf-8")
 
 
+def renderer_script_path(directory):
+    return Path(directory) / "asc_mac_desktop.swift"
+
+
+def renderer_spec_path(directory, width, height):
+    return Path(directory) / f"desktop-{width}x{height}.json"
+
+
 def write_renderer(directory):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    script = directory / "asc_mac_desktop.swift"
+    script = renderer_script_path(directory)
     if not script.exists() or script.read_text(encoding="utf-8") != SWIFT_RENDERER:
         script.write_text(SWIFT_RENDERER, encoding="utf-8")
     return script
@@ -299,7 +307,7 @@ def write_renderer(directory):
 def render(spec, work_dir, swift_bin="swift", runner=subprocess.run):
     work_dir = Path(work_dir)
     script = write_renderer(work_dir)
-    spec_path = work_dir / f"desktop-{spec['width']}x{spec['height']}.json"
+    spec_path = renderer_spec_path(work_dir, spec["width"], spec["height"])
     spec_path.write_text(json.dumps(spec, indent=2), encoding="utf-8")
     runner([swift_bin, str(script), str(spec_path)], check=True)
     return spec_path

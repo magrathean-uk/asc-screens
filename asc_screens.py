@@ -11,6 +11,7 @@ import stat
 import sys
 import tempfile
 import textwrap
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -212,6 +213,18 @@ def scope_screenshot_builds(output_root, localized_builds):
     return scoped
 
 
+def mac_wallpaper_path(work_dir, size):
+    return Path(work_dir) / f"wallpaper-{size[0]}x{size[1]}.png"
+
+
+def mac_raw_path(work_dir, source):
+    return Path(work_dir) / f"{Path(source).stem}_desktop.png"
+
+
+def mac_framed_path(work_dir, screen):
+    return Path(work_dir) / f"{Path(screen).stem}_framed.png"
+
+
 def preflight_screenshot_destinations(args, jobs, scoped_builds, targets):
     """Check every selected output namespace before creating the staging directory."""
     root = Path(args.output_root).absolute()
@@ -223,7 +236,11 @@ def preflight_screenshot_destinations(args, jobs, scoped_builds, targets):
     root_device = existing_root.stat().st_dev
     require_final_outputs_distinct_from_sources(jobs, kinds, scoped_builds)
     protected = [Path(job.source).expanduser() for job in jobs]
-    for name in ("config", "copy_file", "mac_app", "mac_wallpaper", "frames_bin"):
+    if needs_frames(jobs, kinds, mac_style(args)):
+        frames = find_frames_bin(getattr(args, "frames_bin", None))
+        if frames is not None:
+            protected.append(frames)
+    for name in ("config", "copy_file", "mac_app", "mac_wallpaper"):
         value = getattr(args, name, None)
         if value:
             protected.append(Path(value).expanduser())
@@ -283,12 +300,12 @@ def preflight_screenshot_destinations(args, jobs, scoped_builds, targets):
         parts = relative.parts
         if len(parts) > 1 or any(part in (".", "..") for part in parts):
             raise SystemExit(f"Unsafe locale output: {scoped_root}")
-        key = tuple(part.casefold() for part in parts)
+        key = tuple(unicodedata.normalize("NFD", part.casefold()) for part in parts)
         if key in seen or (parts and parts[0].casefold() in {"iphone", "ipad", "mac", "_framed", "asc_review.json", "asc_review.html", "asc_upload.json"}):
             raise SystemExit(f"Colliding locale output: {scoped_root}")
         seen.add(key)
         check(scoped_root, directory=True)
-        for kind, _size in targets:
+        for kind, size in targets:
             selected = [job for job in jobs if job.device == kind]
             if not selected:
                 continue
@@ -298,16 +315,29 @@ def preflight_screenshot_destinations(args, jobs, scoped_builds, targets):
             if kind in ("iphone", "ipad") or (kind == "mac" and mac_style(args) != "fill"):
                 work = scoped_root / "_framed" / kind
                 check(work, directory=True)
-                # Mac renderer owns its support names. Inspect its entire existing
-                # output namespace so all of them receive the same protection.
-                if work.exists():
-                    for parent, dirs, files in os.walk(work, followlinks=False):
-                        for name in dirs:
-                            check(Path(parent) / name, directory=True)
-                        for name in files:
-                            check(Path(parent) / name)
-                for job in selected:
-                    if kind != "mac":
+                if kind == "mac":
+                    framed = mac_style(args) == "framed"
+                    scene_size = mac_desktop.MACBOOK_SCREEN if framed else size
+                    check(mac_wallpaper_path(work, scene_size))
+                    check(mac_desktop.renderer_script_path(work))
+                    check(mac_desktop.renderer_spec_path(work, *scene_size))
+                    if framed:
+                        screens = work / "screens"
+                        check(screens, directory=True)
+                    for job in selected:
+                        check(mac_raw_path(work, job.source))
+                        if framed:
+                            screen = output_path_for_source(screens, job.source)
+                            check(screen)
+                            check(mac_framed_path(work, screen))
+                else:
+                    if work.exists():
+                        for parent, dirs, files in os.walk(work, followlinks=False):
+                            for name in dirs:
+                                check(Path(parent) / name, directory=True)
+                            for name in files:
+                                check(Path(parent) / name)
+                    for job in selected:
                         check(work / f"{job.source.stem}_framed.png")
 
 def literal_png_output(path):
@@ -539,7 +569,7 @@ def duplicate_output_names(jobs):
     seen = {}
     clashes = []
     for job in jobs:
-        key = (job.device, job.source.stem.lower())
+        key = (job.device, unicodedata.normalize("NFD", job.source.stem.casefold()))
         if key in seen:
             clashes.append((seen[key], job.source))
         else:
@@ -793,7 +823,7 @@ def process_mac_desktop(args, jobs, target_size=None, background_colors=None):
         layout_scale = {}
         scene_dir = output_dir
 
-    wallpaper = work_dir / f"wallpaper-{target_w}x{target_h}.png"
+    wallpaper = mac_wallpaper_path(work_dir, (target_w, target_h))
     run(mac_wallpaper_command(options, target_w, target_h, background_colors, wallpaper))
     entries = mac_desktop.dock_entries(options, opaque_corner=lambda path: corner_alpha(path) >= 0.5)
     try:
@@ -806,7 +836,7 @@ def process_mac_desktop(args, jobs, target_size=None, background_colors=None):
 
     scenes = []
     for job in mac_jobs:
-        raw = work_dir / f"{job.source.stem}_desktop.png"
+        raw = mac_raw_path(work_dir, job.source)
         rect = mac_desktop.window_rect(layout, image_size(job.source))
         # Opaque captures get rounded corners and a window shadow; captures that
         # already carry the macOS shadow (transparent surround) are placed as they are.
@@ -832,7 +862,7 @@ def process_mac_desktop(args, jobs, target_size=None, background_colors=None):
             run([*command, str(screen)])
         except subprocess.CalledProcessError as exc:
             raise SystemExit(f"Apple Frames could not frame {source} as a MacBook Pro") from exc
-        device = work_dir / f"{screen.stem}_framed.png"
+        device = mac_framed_path(work_dir, screen)
         if not device.exists():
             raise SystemExit(f"Apple Frames wrote no MacBook frame for {source}")
         outputs.append(composite("mac", source, device, output_dir, background_colors or DEFAULT_BACKGROUND,
@@ -1287,6 +1317,9 @@ def build_complete_set(args, jobs, scoped_builds, targets, background_colors, te
     stage_parent = root / "_framed"
     if stage_parent.is_symlink():
         raise SystemExit(f"Cannot safely stage through symlink: {stage_parent}")
+    # tempfile returns an absolute path. Resolve symlink/parent components first
+    # so that it returns the directory it actually created.
+    stage_parent = stage_parent.resolve()
     stage_parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix="incomplete-", dir=stage_parent))
     expected = {}
