@@ -2,6 +2,8 @@ import io
 import unittest
 import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
 from subprocess import CalledProcessError
 from tempfile import TemporaryDirectory
@@ -314,6 +316,42 @@ class AscFrameMakerTests(unittest.TestCase):
 
         command = run_mock.call_args.args[0]
         self.assertIn("caption:launch-screen", command)
+
+    @unittest.skipUnless(shutil.which("magick"), "ImageMagick is required")
+    def test_composite_treats_percent_patterns_in_final_path_as_literal(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            frame = root / "frame.png"
+            subprocess.run(["magick", "-size", "1x1", "xc:black", str(frame)], check=True)
+            victim = root / "original.png"
+            victim.write_bytes(b"original capture")
+            transformed_dir = root / "output00"
+            transformed_dir.mkdir()
+            os.link(victim, transformed_dir / "capture00.png")
+            output_dir = root / "output%02d"
+            output = composite("iphone", Path("capture%02d.png"), frame, output_dir,
+                               ["#000000"] * 3, target_size=(1, 1))
+            self.assertEqual(victim.read_bytes(), b"original capture")
+            self.assertTrue(output.is_file())
+            self.assertEqual(output, output_dir / "capture%02d.png")
+
+    @unittest.skipUnless(shutil.which("magick"), "ImageMagick is required")
+    def test_mac_fill_writes_one_final_for_a_multipage_capture(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "capture.tiff"
+            subprocess.run(["magick", "-size", "1x1", "xc:red", "xc:blue", str(source)], check=True)
+            victim = root / "original.png"
+            victim.write_bytes(b"original capture")
+            output_dir = root / "out" / "mac"
+            output_dir.mkdir(parents=True)
+            os.link(victim, output_dir / "capture-0.png")
+            args = Namespace(output_root=root / "out", mac_style="fill", validate=False)
+            outputs = process_mac(args, [ImageJob(source, "mac")], target_size=(1, 1))
+            self.assertEqual(victim.read_bytes(), b"original capture")
+            self.assertEqual(outputs, [output_dir / "capture.png"])
+            self.assertTrue(outputs[0].is_file())
+            self.assertFalse((output_dir / "capture-1.png").exists())
 
     def test_captioned_composites_keep_wrapped_text_and_frames_disjoint(self):
         copy = {

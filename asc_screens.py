@@ -194,6 +194,11 @@ def require_final_outputs_distinct_from_sources(jobs, kinds, scoped_builds):
                 raise SystemExit(f"Final screenshot {output} aliases original capture {source}")
 
 
+def literal_png_output(path):
+    # ImageMagick otherwise expands scene patterns such as %02d in any path component.
+    return ["-define", "filename:literal=true", f"PNG24:{path}"]
+
+
 def title_from_source(source):
     stem = Path(source).stem
     title = re.sub(r"(?i)(?:-ipad|-iphone)$", "", stem).strip()
@@ -494,6 +499,8 @@ def composite(kind, source, framed, output_dir, background_colors, target_size=N
             *overlay_text_command(target_w, target_h, template, copy, layout=layout),
             "(",
             str(framed),
+            # Keep only the first frame, including for a multi-image input.
+            "-delete", "1--1",
             "-filter",
             "Lanczos",
             "-define",
@@ -512,7 +519,8 @@ def composite(kind, source, framed, output_dir, background_colors, target_size=N
             "-type",
             "TrueColor",
             "-strip",
-            f"PNG24:{output}",
+            "-delete", "1--1",
+            *literal_png_output(output),
         ]
     )
     return output
@@ -567,6 +575,7 @@ def process_mac(args, jobs, target_size=None, background_colors=None):
                 [
                     "magick",
                     str(job.source),
+                    "-delete", "1--1",
                     "-filter",
                     "Lanczos",
                     "-resize",
@@ -580,7 +589,7 @@ def process_mac(args, jobs, target_size=None, background_colors=None):
                     "-type",
                     "TrueColor",
                     "-strip",
-                    f"PNG24:{output}",
+                    *literal_png_output(output),
                 ]
             )
         except subprocess.CalledProcessError as exc:
@@ -691,8 +700,8 @@ def process_mac_desktop(args, jobs, target_size=None, background_colors=None):
     outputs = []
     for source, _rect, _decorate, raw in scenes:
         screen = output_path_for_source(scene_dir, source)
-        run(["magick", str(raw), "-alpha", "off", "-colorspace", "sRGB", "-depth", "8", "-type", "TrueColor",
-             "-strip", f"PNG24:{screen}"])
+        run(["magick", str(raw), "-delete", "1--1", "-alpha", "off", "-colorspace", "sRGB", "-depth", "8",
+             "-type", "TrueColor", "-strip", *literal_png_output(screen)])
         if not framed:
             outputs.append(screen)
             continue
