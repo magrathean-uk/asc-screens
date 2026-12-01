@@ -705,6 +705,86 @@ class AscFrameMakerTests(unittest.TestCase):
                 self.assertEqual(source.read_bytes(), b"original capture")
                 self.assertEqual(output.read_bytes(), b"original capture")
 
+    def test_direct_build_refuses_locale_outside_output_root_before_rendering(self):
+        import asc_screens
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "capture.png"
+            source.write_bytes(b"original capture")
+            copy_file = root / "copy.json"
+            copy_bytes = b'{"../escaped": {"title": "Hello"}}'
+            copy_file.write_bytes(copy_bytes)
+            out = root / "out"
+            argv = ["asc-screens", str(root), "--kind", "mac", "--mac-style", "fill",
+                    "--background", "#101010", "--output-root", str(out), "--copy-file", str(copy_file)]
+            with patch("sys.argv", argv), \
+                    patch("asc_screens.shutil.which", return_value="magick"), \
+                    patch("asc_screens.collect_jobs", return_value=[ImageJob(source, "mac")]), \
+                    patch("asc_screens.process_kind", side_effect=AssertionError("renderer called")):
+                with self.assertRaises(SystemExit):
+                    asc_screens.main()
+            self.assertEqual(source.read_bytes(), b"original capture")
+            self.assertEqual(copy_file.read_bytes(), copy_bytes)
+            self.assertFalse(out.exists())
+            self.assertFalse((root / "escaped").exists())
+
+    def test_direct_build_refuses_framed_intermediate_over_an_original(self):
+        import asc_screens
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "01.png"
+            source.write_bytes(b"first capture")
+            out = root / "out"
+            original = out / "_framed" / "iphone" / "01_framed.png"
+            original.parent.mkdir(parents=True)
+            original.write_bytes(b"second capture")
+            prior = out / "asc_upload.json"
+            prior.write_bytes(b"previous manifest")
+            jobs = [ImageJob(source, "iphone"), ImageJob(original, "ipad")]
+            argv = ["asc-screens", str(root), "--kind", "iphone", "--background", "#101010",
+                    "--output-root", str(out)]
+            with patch("sys.argv", argv), \
+                    patch("asc_screens.shutil.which", return_value="magick"), \
+                    patch("asc_screens.collect_jobs", return_value=jobs), \
+                    patch("asc_screens.require_frames_bin", return_value=Path("frames")), \
+                    patch("asc_screens.frame_inputs", side_effect=AssertionError("renderer called")):
+                with self.assertRaises(SystemExit):
+                    asc_screens.main()
+            self.assertEqual(source.read_bytes(), b"first capture")
+            self.assertEqual(original.read_bytes(), b"second capture")
+            self.assertEqual(prior.read_bytes(), b"previous manifest")
+            self.assertFalse((out / "iphone").exists())
+
+    def test_direct_build_refuses_review_alias_of_copy_input_before_rendering(self):
+        import asc_screens
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "capture.png"
+            source.write_bytes(b"original capture")
+            copy_file = root / "copy.json"
+            copy_bytes = b'{"en-GB": {"title": "Hello"}}'
+            copy_file.write_bytes(copy_bytes)
+            out = root / "out"
+            out.mkdir()
+            (out / "asc_review.html").symlink_to(copy_file)
+            prior = out / "asc_upload.json"
+            prior.write_bytes(b"previous manifest")
+            argv = ["asc-screens", str(root), "--kind", "mac", "--mac-style", "fill",
+                    "--background", "#101010", "--output-root", str(out), "--copy-file", str(copy_file)]
+            with patch("sys.argv", argv), \
+                    patch("asc_screens.shutil.which", return_value="magick"), \
+                    patch("asc_screens.collect_jobs", return_value=[ImageJob(source, "mac")]), \
+                    patch("asc_screens.process_kind", side_effect=AssertionError("renderer called")):
+                with self.assertRaises(SystemExit):
+                    asc_screens.main()
+            self.assertEqual(source.read_bytes(), b"original capture")
+            self.assertEqual(copy_file.read_bytes(), copy_bytes)
+            self.assertEqual(prior.read_bytes(), b"previous manifest")
+            self.assertFalse((out / "en-GB").exists())
+
     def test_zero_output_build_fails_and_keeps_the_previous_upload_manifest(self):
         import asc_screens
 
