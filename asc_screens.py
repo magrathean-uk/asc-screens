@@ -22,7 +22,15 @@ from asc_creative import (CREATIVE_PROFILES, check_creative_assets, file_sha256,
                           process_creative_assets, replace_text_file, run_id_header)
 
 
+IPHONE_MEDIUM_TARGET = (1206, 2622)
 APP_STORE_IPHONE_TARGETS = (
+    # Apple screenshot specifications, checked 1 December 2026.
+    (1179, 2556),
+    (2556, 1179),
+    IPHONE_MEDIUM_TARGET,
+    (2622, 1206),
+    (1260, 2736),
+    (2736, 1260),
     (1242, 2688),
     (2688, 1242),
     (1284, 2778),
@@ -71,6 +79,7 @@ TEMPLATES = {
 
 EXPORT_TARGETS = {
     "iphone": [("iphone", TARGETS["iphone"])],
+    "iphone-medium": [("iphone", IPHONE_MEDIUM_TARGET)],
     "ipad": [("ipad", TARGETS["ipad"])],
     "mac": [("mac", TARGETS["mac"])],
     "all": [("iphone", TARGETS["iphone"]), ("ipad", TARGETS["ipad"]), ("mac", TARGETS["mac"])],
@@ -625,6 +634,10 @@ def frame_inputs(device, jobs, framed_dir, frames_bin, frame_color):
 def composite(kind, source, framed, output_dir, background_colors, target_size=None, template="plain", copy=None):
     target_w, target_h = target_size or target_for_kind(kind)
     max_w, max_h = FRAME_FIT[kind]
+    if kind == "iphone" and (target_w, target_h) == IPHONE_MEDIUM_TARGET:
+        default_w, default_h = TARGETS[kind]
+        max_w = round(max_w * target_w / default_w)
+        max_h = round(max_h * target_h / default_h)
     framed_w, framed_h = image_size(framed)
     if copy is None:
         copy = {"title": title_from_source(source), "subtitle": ""}

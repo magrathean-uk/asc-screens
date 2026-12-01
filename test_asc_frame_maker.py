@@ -115,6 +115,15 @@ class AscFrameMakerTests(unittest.TestCase):
         largest = max(portrait_targets, key=lambda size: size[0] * size[1])
         self.assertEqual(target_for_kind("iphone"), largest)
 
+    def test_iphone_dimensions_from_apple_table_checked_2026_12_01(self):
+        # https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications
+        for portrait in ((1179, 2556), (1206, 2622), (1260, 2736)):
+            for size in (portrait, portrait[::-1]):
+                with self.subTest(size=size):
+                    report = validate_screenshot_file(Path("fixture.png"), "iphone",
+                                                      size_reader=lambda _: size, alpha_reader=lambda _: False)
+                    self.assertTrue(report.ok, report.problems)
+
     def test_mac_target_uses_largest_app_store_size(self):
         largest = max(APP_STORE_MAC_TARGETS, key=lambda size: size[0] * size[1])
         self.assertEqual(target_for_kind("mac"), largest)
@@ -449,6 +458,48 @@ class AscFrameMakerTests(unittest.TestCase):
 
     def test_expand_kind_selection_for_iphone_latest(self):
         self.assertEqual(expand_export_targets("iphone-latest"), [("iphone", (1320, 2868))])
+
+    def test_expand_kind_selection_for_iphone_medium(self):
+        self.assertEqual(expand_export_targets("iphone-medium"), [("iphone", (1206, 2622))])
+        self.assertEqual(expand_export_targets("iphone"), [("iphone", (1320, 2868))])
+
+    def test_cli_passes_medium_selection_to_builder(self):
+        import asc_screens
+
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source.png"
+            source.touch()
+            argv = ["asc-screens", str(source), "--kind", "iphone-medium", "--background", "#101010",
+                    "--output-root", str(Path(tmp) / "out")]
+            with patch("sys.argv", argv), patch("asc_screens.collect_jobs", return_value=[ImageJob(source, "iphone")]), \
+                    patch("asc_screens.require_frames_bin", return_value=Path("frames")), \
+                    patch("asc_screens.build_complete_set", return_value=[Path("out/iphone/source.png")]) as build:
+                asc_screens.main()
+        self.assertEqual(build.call_args.args[3], [("iphone", (1206, 2622))])
+
+    def test_medium_composite_scales_frame_and_caption_geometry(self):
+        copy = {"title": "A short title", "subtitle": ""}
+        def measure(text, width, pointsize, font):
+            return pointsize
+
+        with TemporaryDirectory() as tmp, patch("asc_screens.image_size", return_value=(2000, 4000)), \
+                patch("asc_screens.measure_caption", side_effect=measure), \
+                patch("asc_screens.background_command", return_value=[]) as background, \
+                patch("asc_screens.run") as run_mock:
+            output = composite("iphone", Path("source.png"), Path("frame.png"), Path(tmp) / "iphone",
+                               ["#000000"] * 3, target_size=(1206, 2622), template="title-top", copy=copy)
+        self.assertEqual(output, Path(tmp) / "iphone" / "source.png")
+        background.assert_called_once_with(1206, 2622, ["#000000"] * 3)
+        command = run_mock.call_args.args[0]
+        frame = command[command.index("frame.png"):]
+        width, height = map(int, frame[frame.index("-resize") + 1].rstrip("!").split("x"))
+        layout = caption_layout(1206, 2622, "title-top", copy, measure=measure)
+        top = int(frame[frame.index("-geometry") + 1].split("+")[-1])
+        self.assertEqual((width, height), fit_inside((2000, 4000), (987, 2240)))
+        self.assertGreaterEqual(top, layout.frame_top)
+        self.assertLessEqual(top + height, layout.frame_bottom)
+        large = caption_layout(1320, 2868, "title-top", copy, measure=measure)
+        self.assertAlmostEqual(layout.layers[0].pointsize / large.layers[0].pointsize, 1206 / 1320, delta=0.02)
 
     def test_expand_kind_selection_for_all_latest(self):
         self.assertEqual(
