@@ -89,6 +89,100 @@ class AscGenCliTests(unittest.TestCase):
                     asc_gen.main()
             self.assertEqual(stale.read_text(encoding="utf-8"), "{}")
 
+    def test_guided_preflights_all_locales_against_all_originals(self):
+        import io
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        import asc_gen
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "captures"
+            (source / "iphone").mkdir(parents=True)
+            (source / "ipad").mkdir()
+            iphone = source / "iphone" / "a.png"
+            ipad = source / "ipad" / "b.png"
+            iphone.write_bytes(b"iphone original")
+            ipad.write_bytes(b"ipad original")
+            out = root / "out"
+            alias = out / "fr" / "iphone" / "a.png"
+            alias.parent.mkdir(parents=True)
+            alias.hardlink_to(ipad)
+            manifest = out / "asc_upload.json"
+            manifest.write_bytes(b"previous manifest")
+            prior_final = out / "en" / "iphone" / "old.png"
+            prior_final.parent.mkdir(parents=True)
+            prior_final.write_bytes(b"previous final")
+            copy_file = root / "copy.json"
+            copy_file.write_text('{"en": {}, "fr": {}}', encoding="utf-8")
+            answers = iter([str(source), str(out)])
+            with patch.object(asc_gen, "ask", side_effect=lambda *a, **k: next(answers)), \
+                    patch.object(asc_gen, "prompt_mode", return_value="build"), \
+                    patch.object(asc_gen, "prompt_asset", return_value="screenshots"), \
+                    patch.object(asc_gen, "prompt_kinds", return_value=["iphone"]), \
+                    patch.object(asc_gen, "prompt_background", return_value=["#101010"]), \
+                    patch.object(asc_gen, "prompt_copy_file", return_value=str(copy_file)), \
+                    patch.object(asc_gen, "prompt_locale", return_value=None), \
+                    patch.object(asc_gen, "prompt_template", return_value="plain"), \
+                    patch.object(asc_gen, "needs_frames", return_value=False), \
+                    patch.object(asc_gen, "preflight_mac_desktop"), \
+                    patch.object(asc_gen, "process_kind", side_effect=AssertionError("render reached")) as render, \
+                    patch.object(asc_gen, "write_review_manifest") as review, \
+                    patch("sys.stdout", new_callable=io.StringIO):
+                with self.assertRaisesRegex(SystemExit, "aliases original capture"):
+                    asc_gen.main()
+                render.assert_not_called()
+                review.assert_not_called()
+            self.assertEqual(prior_final.read_bytes(), b"previous final")
+            self.assertEqual(iphone.read_bytes(), b"iphone original")
+            self.assertEqual(ipad.read_bytes(), b"ipad original")
+            self.assertEqual(alias.read_bytes(), b"ipad original")
+            self.assertEqual(manifest.read_bytes(), b"previous manifest")
+
+    def test_guided_disjoint_nested_output_builds(self):
+        import io
+        import json
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        import asc_gen
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "iphone").mkdir()
+            original = root / "iphone" / "a.png"
+            original.write_bytes(b"original")
+            out = root / "asc_out"
+            copy_file = root / "copy.json"
+            copy_file.write_text('{"en": {}, "fr": {}}', encoding="utf-8")
+            answers = iter([str(root), str(out)])
+
+            def render(args, jobs, kind, *_args, **_kwargs):
+                final = Path(args.output_root) / kind / "a.png"
+                final.parent.mkdir(parents=True)
+                final.write_bytes(b"synthetic final")
+                return [final]
+
+            with patch.object(asc_gen, "ask", side_effect=lambda *a, **k: next(answers)), \
+                    patch.object(asc_gen, "prompt_mode", return_value="build"), \
+                    patch.object(asc_gen, "prompt_asset", return_value="screenshots"), \
+                    patch.object(asc_gen, "prompt_kinds", return_value=["iphone"]), \
+                    patch.object(asc_gen, "prompt_background", return_value=["#101010"]), \
+                    patch.object(asc_gen, "prompt_copy_file", return_value=str(copy_file)), \
+                    patch.object(asc_gen, "prompt_locale", return_value=None), \
+                    patch.object(asc_gen, "prompt_template", return_value="plain"), \
+                    patch.object(asc_gen, "needs_frames", return_value=False), \
+                    patch.object(asc_gen, "preflight_mac_desktop"), \
+                    patch.object(asc_gen, "process_kind", side_effect=render), \
+                    patch("sys.stdout", new_callable=io.StringIO):
+                asc_gen.main()
+            self.assertEqual(original.read_bytes(), b"original")
+            for locale in ("en", "fr"):
+                self.assertEqual((out / locale / "iphone" / "a.png").read_bytes(), b"synthetic final")
+            manifest = json.loads((out / "asc_upload.json").read_text(encoding="utf-8"))
+            self.assertEqual(set(manifest["locales"]), {"en", "fr"})
+            self.assertTrue((out / "asc_review.json").is_file())
+            self.assertTrue((out / "asc_review.html").is_file())
+
     def test_count_by_kind(self):
         cli = load_cli()
         jobs = [SimpleNamespace(device="iphone"), SimpleNamespace(device="ipad"), SimpleNamespace(device="iphone"), SimpleNamespace(device="mac")]

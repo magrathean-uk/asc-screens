@@ -16,6 +16,7 @@ from asc_screens import (
     preflight_mac_desktop,
     process_kind,
     require_frames_bin,
+    require_final_outputs_distinct_from_sources,
     require_outputs,
     resolve_background_palette,
     require_unique_output_names,
@@ -237,6 +238,9 @@ def main():
     output_root = ask("8. Output folder", "asc_out")
     print(f"Output: {output_root}")
     print(f"Theme: {', '.join(background_colors)}")
+    scoped_builds = [(Path(output_root) / build_locale if build_locale else Path(output_root), copy)
+                     for build_locale, copy in resolve_localized_builds(copy_file, locale)]
+    require_final_outputs_distinct_from_sources(jobs, resolved_kinds, scoped_builds)
     args = Namespace(
         output_root=output_root,
         frames_bin=str(require_frames_bin()) if needs_frames(jobs, resolved_kinds, "framed") else default_frames_bin(),
@@ -250,8 +254,7 @@ def main():
 
     total = 0
     outputs = []
-    for build_locale, copy in resolve_localized_builds(copy_file, locale):
-        scoped_root = Path(output_root) / build_locale if build_locale else Path(output_root)
+    for scoped_root, copy in scoped_builds:
         scoped_args = Namespace(**vars(args))
         scoped_args.output_root = scoped_root
         for kind in kinds:
