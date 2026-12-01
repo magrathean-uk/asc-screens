@@ -559,18 +559,7 @@ class AscFrameMakerTests(unittest.TestCase):
         self.assertEqual(config["output_root"], "build/asc")
 
     def test_resolve_configured_args_uses_config_for_defaulted_values(self):
-        args = Namespace(
-            source=".",
-            output_root="asc_out",
-            frames_bin="/opt/apple-frames/bin/frames",
-            background=None,
-            theme="teslatlas",
-            frame_color="Silver",
-            kind="all",
-            check=False,
-            validate=True,
-            config="asc-screens.json",
-        )
+        args = Namespace(kind="all", config="asc-screens.json", validate=True)
         defaults = {
             "source": ".",
             "output_root": "asc_out",
@@ -586,14 +575,38 @@ class AscFrameMakerTests(unittest.TestCase):
 
         resolved = resolve_configured_args(
             args,
-            {"source": "./shots", "output_root": "build/asc", "kind": "iphone-latest", "check": True},
+            {"source": "./shots", "output_root": "build/asc", "kind": "iphone-latest", "check": True,
+             "validate": False},
             defaults,
         )
 
         self.assertEqual(resolved.source, "./shots")
         self.assertEqual(resolved.output_root, "build/asc")
-        self.assertEqual(resolved.kind, "iphone-latest")
+        self.assertEqual(resolved.kind, "all")
         self.assertTrue(resolved.check)
+        self.assertTrue(resolved.validate)
+
+    def test_cli_explicit_default_values_override_config(self):
+        import asc_screens
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "asc-screens.json"
+            config.write_text(json.dumps({"source": "configured", "kind": "mac", "validate": False}),
+                              encoding="utf-8")
+            capture = root / "01.png"
+            with patch("sys.argv", ["asc-screens", ".", "--config", str(config), "--kind=all", "--validate"]), \
+                    patch("asc_screens.shutil.which", return_value="magick"), \
+                    patch("asc_screens.collect_jobs", return_value=[ImageJob(capture, "iphone")]) as collect, \
+                    patch("asc_screens.preflight_screenshot_destinations"), \
+                    patch("asc_screens.needs_frames", return_value=False), \
+                    patch("asc_screens.preflight_mac_desktop"), \
+                    patch("asc_screens.build_complete_set", return_value=[]) as build:
+                asc_screens.main()
+            collect.assert_called_once_with(root.resolve())
+            args, _, _, targets, *_ = build.call_args.args
+            self.assertTrue(args.validate)
+            self.assertEqual(targets, expand_export_targets("all"))
 
     def test_resolve_config_paths_uses_config_directory(self):
         args = Namespace(

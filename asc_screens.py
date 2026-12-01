@@ -1148,13 +1148,8 @@ def resolve_scene_copies(args, jobs, scoped_builds):
 
 
 def resolve_configured_args(args, config, defaults):
-    resolved = argparse.Namespace(**vars(args))
-    for key, value in config.items():
-        if not hasattr(resolved, key):
-            continue
-        if getattr(resolved, key) == defaults.get(key):
-            setattr(resolved, key, value)
-    return resolved
+    configured = {key: config.get(key, default) for key, default in defaults.items()}
+    return argparse.Namespace(**{**configured, **vars(args)})
 
 
 def resolve_config_paths(args, config_path):
@@ -1582,7 +1577,6 @@ def prompt_for_background(default_palette):
 
 
 def main():
-    explicit_options = {value.partition("=")[0] for value in sys.argv[1:] if value.startswith("--")}
     parser = argparse.ArgumentParser(description="Make App Store Connect screenshots and creative assets locally.")
     parser.add_argument("source", nargs="?", default=".", help="Screenshot folder, or creative artwork/video file or folder.")
     parser.add_argument("--config", help="JSON config file for repeatable runs.")
@@ -1625,16 +1619,18 @@ def main():
     mac.add_argument("--mac-dock", help="Comma-separated .app bundles or icon images kept in the Dock. Default: common macOS apps.")
     parser.add_argument("--check", action="store_true", help="Validate existing screenshots or the selected creative profile.")
     parser.add_argument("--validate", action=argparse.BooleanOptionalAction, default=True)
-    args = parser.parse_args()
-    defaults = {
-        action.dest: parser.get_default(action.dest)
-        for action in parser._actions
-        if action.dest != "help"
-    }
-
-    if args.config:
-        args = resolve_configured_args(args, load_config(args.config), defaults)
-        args = resolve_config_paths(args, args.config)
+    defaults = {}
+    # Record presence before merging so an explicitly supplied default still wins.
+    for action in parser._actions:
+        if action.dest != "help":
+            defaults[action.dest] = action.default
+            action.default = argparse.SUPPRESS
+    parsed = parser.parse_args()
+    explicit_options = set(vars(parsed))
+    config_path = getattr(parsed, "config", None)
+    args = resolve_configured_args(parsed, load_config(config_path) if config_path else {}, defaults)
+    if config_path:
+        args = resolve_config_paths(args, config_path)
 
     if args.asset != "screenshots":
         if args.preview:
@@ -1648,9 +1644,9 @@ def main():
                           else resolve_background_palette(theme=args.theme)[0])
             design = load_creative_design(args.design_file) if args.design_file else None
             if design is not None:
-                if args.frames_bin != defaults["frames_bin"] or "--frames-bin" in explicit_options:
+                if args.frames_bin != defaults["frames_bin"] or "frames_bin" in explicit_options:
                     design["frames_bin"] = args.frames_bin
-                if args.frame_color != defaults["frame_color"] or "--frame-color" in explicit_options:
+                if args.frame_color != defaults["frame_color"] or "frame_color" in explicit_options:
                     design["frame_color"] = args.frame_color
             outputs = process_creative_assets(
                 args.source, args.output_root, args.asset, fit=args.asset_fit,
@@ -1705,7 +1701,7 @@ def main():
     preflight_mac_desktop(args, jobs, kinds)
 
     background_colors = resolve_background_palette(args.background, args.theme)
-    if not args.config and "--background" not in explicit_options:
+    if not args.config and "background" not in explicit_options:
         background_colors = prompt_for_background(background_colors)
 
     outputs = build_complete_set(args, jobs, scoped_builds, expand_export_targets(args.kind),
