@@ -814,17 +814,14 @@ def manifest_check_files(source, root):
                     filename = entry["filename"]
                     if not isinstance(filename, str) or Path(filename).name != filename or filename in ("", ".", ".."):
                         raise ValueError("invalid filename")
-                    candidates = [directory / filename for directory in directories
-                                  if (directory / filename).is_relative_to(source)]
+                    candidates = [directory / filename for directory in directories]
                     if not candidates:
                         continue
-                    for path in candidates:
-                        if not path.resolve().is_relative_to(root.resolve()) or not path.resolve().is_relative_to(source.resolve()):
-                            raise ValueError(f"selected path escapes export: {path}")
-                    # A stored path is only a hint between reconstructed, confined candidates.
+                    # A stored path is only a hint between reconstructed candidates.
                     hint = entry.get("path")
                     hinted = [path for path in candidates if isinstance(hint, str) and Path(hint).absolute() == path.absolute()]
-                    existing = [path for path in candidates if path.is_file()]
+                    existing = [path for path in candidates
+                                if path.resolve().is_relative_to(root.resolve()) and path.is_file()]
                     if hinted:
                         path = hinted[0]
                     elif len(existing) == 1:
@@ -833,6 +830,10 @@ def manifest_check_files(source, root):
                         raise ValueError(f"ambiguous default locale screenshot: {filename}")
                     else:
                         path = candidates[0]
+                    if not path.is_relative_to(source):
+                        continue
+                    if not path.resolve().is_relative_to(root.resolve()) or not path.resolve().is_relative_to(source.resolve()):
+                        raise ValueError(f"selected path escapes export: {path}")
                     selected.append((path, family))
         missing = [path for path, _ in selected if not path.is_file()]
         if missing:

@@ -274,6 +274,23 @@ class AscFrameMakerTests(unittest.TestCase):
                 self.assertEqual(asc_screens.validate_existing_images(root), 0)
                 self.assertEqual(validate.call_args.kwargs["files"], [family / "shot.png"])
 
+    def test_default_manifest_hint_never_selects_stale_alternate(self):
+        import asc_screens
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "out"
+            stale = root / "iphone" / "shot.png"
+            actual = root / "default" / "iphone" / "shot.png"
+            for path in (stale, actual):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            (root / "asc_upload.json").write_text(json.dumps({"locales": {"default": {"iphone": [
+                {"filename": "shot.png", "path": str(actual)}]}}}))
+            with patch("asc_screens.validate_output_dir", return_value=asc_screens.ValidationSummary(1, 1, 0, ())) as validate:
+                self.assertEqual(asc_screens.validate_existing_images(stale.parent), 1)
+                validate.assert_not_called()
+                self.assertEqual(asc_screens.validate_existing_images(actual.parent), 0)
+                self.assertEqual(validate.call_args.kwargs["files"], [actual])
+
     def test_nested_raw_family_ignores_unrelated_manifest(self):
         import asc_screens
         with TemporaryDirectory() as tmp:
