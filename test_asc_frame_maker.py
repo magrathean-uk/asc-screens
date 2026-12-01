@@ -472,6 +472,7 @@ class AscFrameMakerTests(unittest.TestCase):
             argv = ["asc-screens", str(source), "--kind", "iphone-medium", "--background", "#101010",
                     "--output-root", str(Path(tmp) / "out")]
             with patch("sys.argv", argv), patch("asc_screens.collect_jobs", return_value=[ImageJob(source, "iphone")]), \
+                    patch("asc_screens.shutil.which", return_value="/usr/bin/magick"), \
                     patch("asc_screens.require_frames_bin", return_value=Path("frames")), \
                     patch("asc_screens.build_complete_set", return_value=[Path("out/iphone/source.png")]) as build:
                 asc_screens.main()
