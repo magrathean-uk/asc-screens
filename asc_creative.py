@@ -16,7 +16,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
-from tempfile import TemporaryDirectory, mkstemp
+from tempfile import TemporaryDirectory
 from urllib.parse import quote
 
 
@@ -328,18 +328,14 @@ def replace_text_file(path, text):
     A symlink at ``path`` is replaced rather than followed, and a failed write leaves the
     previous file untouched (the temporary file is removed)."""
     path = Path(path)
-    descriptor, name = mkstemp(dir=path.parent.resolve(), prefix=f".{path.name}.", suffix=".tmp")
-    pending = Path(name)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+    with TemporaryDirectory(dir=path.parent.resolve(), prefix=f".{path.name}.", suffix=".tmp") as temporary:
+        pending = Path(temporary) / "content"
+        # A normal exclusive create applies the caller's umask without changing it.
+        with pending.open("x", encoding="utf-8") as handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(pending, 0o644)
         os.replace(pending, path)
-    except BaseException:
-        pending.unlink(missing_ok=True)
-        raise
 
 
 def _write_creative_reviews(root, entries):
