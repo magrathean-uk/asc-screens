@@ -14,7 +14,7 @@ import tempfile
 import textwrap
 import unicodedata
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
 import asc_mac_desktop as mac_desktop
@@ -710,7 +710,8 @@ def process_kind(args, jobs, kind, background_colors, target_size=None, template
             if template != "plain":
                 kwargs["template"] = template
             if copy:
-                kwargs["copy"] = copy
+                scene_copy = copy.get("_scene_copies", {}).get(Path(os.path.abspath(source)))
+                kwargs["copy"] = scene_copy if scene_copy is not None else copy
             outputs.append(composite(kind, source, frame, output_dir, background_colors, **kwargs))
         except ValueError as exc:
             raise SystemExit(f"Cannot compose {source}: {exc}") from exc
@@ -1085,13 +1086,56 @@ def load_config(path):
 
 def load_localizations(path):
     payload = load_config(path)
-    return {
-        locale: {
+    result = {}
+    for locale, copy in payload.items():
+        entry = {
             "title": str(copy.get("title", "")),
             "subtitle": str(copy.get("subtitle", "")),
         }
-        for locale, copy in payload.items()
-    }
+        if "scenes" in copy:
+            entry["scenes"] = copy["scenes"]
+        result[locale] = entry
+    return result
+
+
+def resolve_scene_copies(args, jobs, scoped_builds):
+    """Resolve exact source-relative keys before creating any staging directory."""
+    if not any(copy and "scenes" in copy for _, copy in scoped_builds):
+        return scoped_builds
+    source = Path(os.path.abspath(args.source))
+    root = source.parent if source.is_file() else source
+    sources = {}
+    for job in jobs:
+        path = Path(os.path.abspath(job.source))
+        try:
+            key = path.relative_to(root).as_posix()
+        except ValueError:
+            raise SystemExit(f"Source is outside the source root: {path}")
+        sources.setdefault(key, []).append(path)
+    resolved_builds = []
+    for scoped_root, copy in scoped_builds:
+        if not copy or "scenes" not in copy:
+            resolved_builds.append((scoped_root, copy))
+            continue
+        scenes = copy["scenes"]
+        if not isinstance(scenes, dict):
+            raise SystemExit("Scene captions must be an object keyed by source path")
+        scene_copies = {}
+        for key, override in scenes.items():
+            if (not isinstance(key, str) or not key or "\\" in key or "\0" in key
+                    or PurePosixPath(key).is_absolute() or PurePosixPath(key).as_posix() != key
+                    or any(part in (".", "..") for part in key.split("/"))):
+                raise SystemExit(f"Invalid scene key: {key!r}")
+            matches = sources.get(key, [])
+            if len(matches) != 1:
+                raise SystemExit(f"Unknown or ambiguous scene key: {key!r}")
+            if (not isinstance(override, dict) or not set(override) <= {"title", "subtitle"}
+                    or any(not isinstance(value, str) for value in override.values())):
+                raise SystemExit(f"Invalid caption for scene: {key!r}")
+            scene_copies[matches[0]] = {field: override.get(field, copy[field])
+                                       for field in ("title", "subtitle")}
+        resolved_builds.append((scoped_root, {**copy, "_scene_copies": scene_copies}))
+    return resolved_builds
 
 
 def resolve_configured_args(args, config, defaults):
@@ -1321,6 +1365,7 @@ def staged_intermediates(stage, scoped_builds, root):
 
 def build_complete_set(args, jobs, scoped_builds, targets, background_colors, template, process=process_kind):
     """Render in isolation, then promote only a complete set; retain failed work for inspection."""
+    scoped_builds = resolve_scene_copies(args, jobs, scoped_builds)
     root = Path(args.output_root)
     for scoped_root, _ in scoped_builds:
         try:

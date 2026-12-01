@@ -153,10 +153,16 @@ class AscGenCliTests(unittest.TestCase):
             original.write_bytes(b"original")
             out = root / "asc_out"
             copy_file = root / "copy.json"
-            copy_file.write_text('{"en": {}, "fr": {}}', encoding="utf-8")
+            copy_file.write_text(json.dumps({
+                "en": {"title": "Default", "scenes": {"iphone/a.png": {"title": "English scene"}}},
+                "fr": {"title": "Scène française"},
+            }), encoding="utf-8")
             answers = iter([str(root), str(out)])
+            rendered_titles = []
 
-            def render(args, jobs, kind, *_args, **_kwargs):
+            def render(args, jobs, kind, *_args, copy, **_kwargs):
+                scene = copy.get("_scene_copies", {}).get(original, copy)
+                rendered_titles.append(scene["title"])
                 final = Path(args.output_root) / kind / "a.png"
                 final.parent.mkdir(parents=True)
                 final.write_bytes(b"synthetic final")
@@ -175,6 +181,7 @@ class AscGenCliTests(unittest.TestCase):
                     patch.object(asc_gen, "process_kind", side_effect=render), \
                     patch("sys.stdout", new_callable=io.StringIO):
                 asc_gen.main()
+            self.assertEqual(rendered_titles, ["English scene", "Scène française"])
             self.assertEqual(original.read_bytes(), b"original")
             for locale in ("en", "fr"):
                 self.assertEqual((out / locale / "iphone" / "a.png").read_bytes(), b"synthetic final")

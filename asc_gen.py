@@ -242,6 +242,7 @@ def main():
     print(f"Theme: {', '.join(background_colors)}")
     scoped_builds = scope_screenshot_builds(output_root, resolve_localized_builds(copy_file, locale))
     args = Namespace(
+        source=source,
         output_root=output_root,
         copy_file=copy_file,
         frames_bin=default_frames_bin(),

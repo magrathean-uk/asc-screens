@@ -107,7 +107,7 @@ asc-screens ./source --kind mac --mac-app /Applications/Tescam.app
 asc-screens ./source --background '#060914,#1A26FF,#20D7E8'
 ```
 
-Available `--kind` values are `iphone`, `ipad`, `mac`, `all`, `iphone-latest`, `ipad-latest`, `mac-latest`, and `all-latest`. The default targets in this checkout are `1320x2868` for iPhone, `2064x2752` for iPad, and `2880x1800` for Mac.
+Available `--kind` values are `iphone`, `iphone-medium`, `ipad`, `mac`, `all`, `iphone-latest`, `ipad-latest`, `mac-latest`, and `all-latest`. The default targets in this checkout are `1320x2868` for iPhone, `2064x2752` for iPad, and `2880x1800` for Mac. `iphone-medium` produces 1206×2622.
 
 Without a configuration file or `--background`, the direct CLI prompts for a background in an interactive terminal. Backgrounds accept one to three hex colours. One colour expands to a three-stop palette; two colours receive an interpolated middle stop. The built-in themes are `teslatlas` and `purple`.
 
@@ -134,6 +134,32 @@ asc-screens ./source --copy-file copy.json --locale en-GB --template title-top
 ```
 
 Without a copy file, caption templates use the source filename as the title and remove a trailing `-ipad` or `-iphone` suffix. `plain` does not render copy text.
+
+For different copy per capture, add a `scenes` object within each locale. Keys
+are exact paths relative to the source directory, using `/` and including the
+extension. Each scene inherits any omitted field from its locale. Unknown,
+invalid or ambiguous keys stop the build before staging. For example, with
+seven captures named `01.png` to `07.png` in `source/iphone/`:
+
+```json
+{
+  "en-GB": {
+    "title": "Your journey", "subtitle": "Every detail in one place",
+    "scenes": {
+      "iphone/01.png": {"title": "Plan your route"},
+      "iphone/02.png": {"title": "See your progress", "subtitle": "At a glance"}
+    }
+  }
+}
+```
+
+Use the same copy file once for each size, with separate output roots so the
+two sets do not replace each other:
+
+```bash
+asc-screens ./source --kind iphone --copy-file copy.json --template title-top --background '#101010' --output-root ./out-large
+asc-screens ./source --kind iphone-medium --copy-file copy.json --template title-top --background '#101010' --output-root ./out-medium
+```
 
 Caption templates reserve a separate area for the measured title and subtitle,
 then fit the device frame in the remaining space so the frame cannot cover text.

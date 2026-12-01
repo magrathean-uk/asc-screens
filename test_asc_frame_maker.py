@@ -736,6 +736,75 @@ class AscFrameMakerTests(unittest.TestCase):
         self.assertEqual(localizations["en-GB"]["title"], "Fast EV planning")
         self.assertEqual(localizations["de-DE"]["subtitle"], "Route, laden, ankommen")
 
+    def test_scene_copy_uses_one_ordered_build_for_each_iphone_preset(self):
+        import asc_screens
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            source.mkdir()
+            jobs = []
+            for i in range(1, 8):
+                path = source / f"{i:02}.png"
+                path.write_bytes(f"capture {i}".encode())
+                jobs.append(ImageJob(path, "iphone"))
+            originals = [job.source.read_bytes() for job in jobs]
+            for preset in ("iphone", "iphone-medium"):
+                out = root / preset
+                args = Namespace(source=source, output_root=out, frames_bin="frames", frame_color="Silver", validate=False)
+                copy = {"title": "Default", "subtitle": "Shared", "scenes": {
+                    "01.png": {"title": "First"}, "02.png": {"title": "Second", "subtitle": "Detail"}}}
+                seen = []
+                def fake_composite(kind, capture, frame, output_dir, colors, **kwargs):
+                    seen.append((capture.name, kwargs["copy"]["title"], kwargs["copy"]["subtitle"], kwargs["target_size"]))
+                    output_dir.mkdir(parents=True, exist_ok=True)
+                    output = output_dir / capture.name
+                    output.write_bytes(b"synthetic output")
+                    return output
+                with patch("asc_screens.frame_inputs", return_value=[(job.source, job.source) for job in jobs]), \
+                        patch("asc_screens.composite", side_effect=fake_composite), \
+                        patch("asc_screens.write_review_manifest"), patch("asc_screens.write_contact_sheet"), \
+                        patch("asc_screens.write_upload_manifest"):
+                    outputs = asc_screens.build_complete_set(args, jobs, [(out / "en-GB", copy)],
+                                                            expand_export_targets(preset), [], "title-top")
+                self.assertEqual([item[0] for item in seen], [job.source.name for job in jobs])
+                self.assertEqual([item[1:3] for item in seen], [("First", "Shared"), ("Second", "Detail")] + [("Default", "Shared")] * 5)
+                self.assertEqual([item[3] for item in seen], [expand_export_targets(preset)[0][1]] * 7)
+                self.assertEqual(len(outputs), 7)
+            self.assertEqual([job.source.read_bytes() for job in jobs], originals)
+
+    def test_scene_keys_are_refused_before_staging(self):
+        import asc_screens
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            source.mkdir()
+            capture = source / "01.png"
+            capture.write_bytes(b"original")
+            output = root / "out"
+            args = Namespace(source=source, output_root=output)
+            for scenes, jobs in (({"missing.png": {}}, [ImageJob(capture, "iphone")]),
+                                 ({"./01.png": {}}, [ImageJob(capture, "iphone")]),
+                                 ({"../01.png": {}}, [ImageJob(capture, "iphone")]),
+                                 ({"01.png": {"title": 3}}, [ImageJob(capture, "iphone")]),
+                                 ({"01.png": {}}, [ImageJob(capture, "iphone")] * 2)):
+                with self.subTest(scenes=scenes, jobs=len(jobs)):
+                    copy = {"title": "Default", "subtitle": "", "scenes": scenes}
+                    with self.assertRaises(SystemExit):
+                        asc_screens.build_complete_set(args, jobs, [(output / "en-GB", copy)], [("iphone", None)], [], "title-top")
+                    self.assertFalse(output.exists())
+                    self.assertEqual(capture.read_bytes(), b"original")
+
+    def test_legacy_locale_copy_is_used_for_each_source(self):
+        args = Namespace(output_root="unused", frames_bin="frames", frame_color="Silver", validate=False)
+        captures = [Path("01.png"), Path("02.png")]
+        copy = {"title": "Same", "subtitle": "Copy"}
+        with patch("asc_screens.frame_inputs", return_value=[(p, p) for p in captures]), \
+                patch("asc_screens.composite", return_value=Path("out.png")) as render:
+            process_kind(args, [], "iphone", [], template="title-top", copy=copy)
+        self.assertEqual([call.kwargs["copy"] for call in render.call_args_list], [copy, copy])
+
     def test_overlay_text_command_uses_bottom_template(self):
         with patch("asc_screens.measure_caption", return_value=90):
             command = overlay_text_command(1320, 2868, "title-bottom", {"title": "Fast EV planning", "subtitle": "Route, charge, arrive"})
