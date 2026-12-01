@@ -1085,7 +1085,16 @@ def load_config(path):
 
 
 def load_localizations(path):
-    payload = load_config(path)
+    def unique_copy_keys(pairs):
+        entry = {}
+        for key, value in pairs:
+            if key in entry:
+                raise SystemExit(f"Duplicate copy file key {key!r} in {path}")
+            entry[key] = value
+        return entry
+
+    with Path(path).open("r", encoding="utf-8") as handle:
+        payload = json.load(handle, object_pairs_hook=unique_copy_keys)
     result = {}
     for locale, copy in payload.items():
         entry = {
@@ -1588,7 +1597,7 @@ def main():
     parser.add_argument("--frame-color", default="Silver")
     parser.add_argument("--kind", choices=sorted(EXPORT_TARGETS), default="all")
     parser.add_argument("--template", choices=sorted(TEMPLATES), default="plain")
-    parser.add_argument("--copy-file", help="JSON file with locale -> {title, subtitle}.")
+    parser.add_argument("--copy-file", help="JSON file with locale -> {title, subtitle, scenes}.")
     parser.add_argument("--locale", help="Select screenshot copy locale or label a creative export.")
     parser.add_argument("--asset", choices=["screenshots", *CREATIVE_PROFILES, "creative-all"], default="screenshots",
                         help="Export header/search/universal or In-App Event artwork instead of screenshots.")

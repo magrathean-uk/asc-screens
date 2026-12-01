@@ -805,6 +805,34 @@ class AscFrameMakerTests(unittest.TestCase):
             process_kind(args, [], "iphone", [], template="title-top", copy=copy)
         self.assertEqual([call.kwargs["copy"] for call in render.call_args_list], [copy, copy])
 
+    def test_duplicate_scene_key_is_refused_before_rendering_or_publication(self):
+        import asc_screens
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            (source / "iphone").mkdir(parents=True)
+            capture = source / "iphone" / "01.png"
+            capture.write_bytes(b"original")
+            output = root / "out"
+            output.mkdir()
+            manifest = output / "asc_upload.json"
+            manifest.write_bytes(b"previous manifest")
+            copy = root / "copy.json"
+            copy.write_text('{"en-GB":{"scenes":{"iphone/01.png":{"title":"First"},'
+                            '"iphone/01.png":{"title":"Second"}}}}', encoding="utf-8")
+            with patch("sys.argv", ["asc-screens", str(source), "--copy-file", str(copy),
+                                    "--kind", "iphone", "--output-root", str(output)]), \
+                    patch("asc_screens.shutil.which", return_value="magick"), \
+                    patch("asc_screens.require_frames_bin") as frames, \
+                    patch("asc_screens.build_complete_set") as build:
+                with self.assertRaisesRegex(SystemExit, "Duplicate copy file key 'iphone/01.png'"):
+                    asc_screens.main()
+            frames.assert_not_called()
+            build.assert_not_called()
+            self.assertEqual(capture.read_bytes(), b"original")
+            self.assertEqual(manifest.read_bytes(), b"previous manifest")
+
     def test_overlay_text_command_uses_bottom_template(self):
         with patch("asc_screens.measure_caption", return_value=90):
             command = overlay_text_command(1320, 2868, "title-bottom", {"title": "Fast EV planning", "subtitle": "Route, charge, arrive"})

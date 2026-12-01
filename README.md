@@ -138,7 +138,7 @@ Without a copy file, caption templates use the source filename as the title and 
 For different copy per capture, add a `scenes` object within each locale. Keys
 are exact paths relative to the source directory, using `/` and including the
 extension. Each scene inherits any omitted field from its locale. Unknown,
-invalid or ambiguous keys stop the build before staging. For example, with
+invalid, duplicate or ambiguous keys stop the build before staging. For example, with
 seven captures named `01.png` to `07.png` in `source/iphone/`:
 
 ```json
