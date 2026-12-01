@@ -38,7 +38,20 @@ def seal(out, manifest):
     return manifest
 
 
-class AscScreensCiTests(unittest.TestCase):
+class ScreenshotDimensionsFixture:
+    def setUp(self):
+        self.fixture_dimensions = {}
+        def dimensions(path):
+            path = Path(path)
+            return self.fixture_dimensions.get(path, {
+                "iphone": (1290, 2796), "ipad": (2048, 2732), "mac": (2880, 1800),
+            }.get(path.parent.name, (1290, 2796)))
+        dimension_reader = patch("asc_screens_ci.image_size", side_effect=dimensions)
+        dimension_reader.start()
+        self.addCleanup(dimension_reader.stop)
+
+
+class AscScreensCiTests(ScreenshotDimensionsFixture, unittest.TestCase):
     def test_partial_frame_failure_preserves_complete_handoff_and_stops_ci(self):
         import asc_screens
 
@@ -629,6 +642,12 @@ class AscScreensCiTests(unittest.TestCase):
         path = config.output_root / family
         path.mkdir()
         (path / "01.png").touch()
+        from asc_screens_ci import SLOT_DIMENSIONS, canonical_device_type
+        slot = (device_type_map or {}).get(family, config.device_type_map[family])
+        canonical = canonical_device_type(slot)
+        name = canonical.removeprefix("IMESSAGE_APP_").removeprefix("APP_")
+        if name in SLOT_DIMENSIONS:
+            self.fixture_dimensions[path / "01.png"] = SLOT_DIMENSIONS[name][0]
         manifest["creative_assets"] = []
         manifest["locales"] = {"default": {family: [{"filename": "01.png", "path": str(path / "01.png")}]}}
         (config.output_root / "asc_upload.json").write_text(json.dumps(seal(config.output_root, manifest)))
@@ -659,6 +678,46 @@ class AscScreensCiTests(unittest.TestCase):
                 self.assertEqual(calls, [])
                 with self.assertRaisesRegex(SystemExit, "not a .* device type"):
                     run_ci(config, dry_run=True)
+
+    def test_large_and_medium_slots_use_distinct_roots_and_compatible_dimensions(self):
+        with TemporaryDirectory() as tmp:
+            plans = []
+            for directory, slot, dimensions in (("large", "IPHONE_69", (1290, 2796)),
+                                                  ("large67", "IPHONE_67", (1260, 2736)),
+                                                  ("medium", "IPHONE_61", (1206, 2622)),
+                                                  ("message", "IMESSAGE_APP_IPHONE_61", (2622, 1206))):
+                root = Path(tmp) / directory
+                root.mkdir()
+                config = self.screenshot_fixture(root, "iphone", device_type_map={"iphone": slot})
+                self.fixture_dimensions[config.output_root / "iphone" / "01.png"] = dimensions
+                calls = []
+                plan = run_ci(config, runner=self.fake_asc_runner(calls), dry_run=True)
+                self.assertEqual(calls, [])
+                command = plan["commands"][0]
+                self.assertEqual(command[command.index("--device-type") + 1], slot)
+                plans.append(command[command.index("--path") + 1])
+            self.assertEqual(len(set(plans)), len(plans))
+
+    def test_incompatible_dimensions_stop_before_any_asc_call(self):
+        with TemporaryDirectory() as tmp:
+            config = self.screenshot_fixture(Path(tmp), "iphone", device_type_map={"iphone": "IPHONE_61"})
+            self.fixture_dimensions[config.output_root / "iphone" / "01.png"] = (1290, 2796)
+            calls = []
+            with self.assertRaisesRegex(SystemExit, "1290x2796.*APP_IPHONE_61"):
+                upload_screenshots(config, runner=self.fake_asc_runner(calls))
+            self.assertEqual(calls, [])
+            with self.assertRaisesRegex(SystemExit, "incompatible"):
+                run_ci(config, runner=self.fake_asc_runner(calls), dry_run=True)
+            self.assertEqual(calls, [])
+
+    def test_unreadable_screenshot_dimensions_stop_preflight(self):
+        with TemporaryDirectory() as tmp:
+            config = self.screenshot_fixture(Path(tmp), "iphone")
+            calls = []
+            with patch("asc_screens_ci.image_size", side_effect=ValueError("bad image")):
+                with self.assertRaisesRegex(SystemExit, "Cannot read screenshot dimensions"):
+                    upload_screenshots(config, runner=self.fake_asc_runner(calls))
+            self.assertEqual(calls, [])
 
     def test_device_type_whitespace_is_not_sent_to_asc(self):
         with TemporaryDirectory() as tmp:
@@ -1031,7 +1090,7 @@ class AscScreensCiTests(unittest.TestCase):
 
 
 
-class ManifestContentBindingTests(unittest.TestCase):
+class ManifestContentBindingTests(ScreenshotDimensionsFixture, unittest.TestCase):
     """The manifest is bound to the bytes it listed, and written atomically."""
 
     @staticmethod
