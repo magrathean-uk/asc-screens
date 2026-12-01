@@ -166,6 +166,34 @@ def output_path_for_source(output_dir, source):
     return Path(output_dir) / f"{Path(source).stem}.png"
 
 
+def require_final_outputs_distinct_from_sources(jobs, kinds, scoped_builds):
+    """Refuse final screenshot paths that identify any collected original capture."""
+    resolved_sources = {Path(job.source).resolve(): Path(job.source) for job in jobs}
+    source_identities = {}
+    for job in jobs:
+        source = Path(job.source)
+        try:
+            stat = source.stat()
+        except OSError:
+            continue
+        source_identities[(stat.st_dev, stat.st_ino)] = source
+    for scoped_root, _copy in scoped_builds:
+        for job in jobs:
+            if job.device not in kinds:
+                continue
+            output = output_path_for_source(scoped_root / job.device, job.source)
+            source = resolved_sources.get(output.resolve())
+            if source is None:
+                try:
+                    stat = output.stat()
+                except OSError:
+                    pass
+                else:
+                    source = source_identities.get((stat.st_dev, stat.st_ino))
+            if source is not None:
+                raise SystemExit(f"Final screenshot {output} aliases original capture {source}")
+
+
 def title_from_source(source):
     stem = Path(source).stem
     title = re.sub(r"(?i)(?:-ipad|-iphone)$", "", stem).strip()
@@ -1138,6 +1166,10 @@ def main():
         raise SystemExit(1)
     kinds = [kind for kind, _size in expand_export_targets(args.kind)]
     require_unique_output_names([job for job in jobs if job.device in kinds])
+    localized_builds = resolve_localized_builds(args.copy_file, args.locale)
+    scoped_builds = [(Path(args.output_root) / locale if locale else Path(args.output_root), copy)
+                     for locale, copy in localized_builds]
+    require_final_outputs_distinct_from_sources(jobs, kinds, scoped_builds)
     if needs_frames(jobs, kinds, mac_style(args)):
         args.frames_bin = str(require_frames_bin(args.frames_bin))
     preflight_mac_desktop(args, jobs, kinds)
@@ -1148,9 +1180,7 @@ def main():
 
     total = 0
     outputs = []
-    localized_builds = resolve_localized_builds(args.copy_file, args.locale)
-    for build_locale, copy in localized_builds:
-        scoped_root = Path(args.output_root) / build_locale if build_locale else Path(args.output_root)
+    for scoped_root, copy in scoped_builds:
         scoped_args = argparse.Namespace(**vars(args))
         scoped_args.output_root = scoped_root
         for kind, target_size in expand_export_targets(args.kind):

@@ -618,6 +618,55 @@ class AscFrameMakerTests(unittest.TestCase):
         self.assertEqual(process_kind_mock.call_args.args[2], "mac")
         self.assertEqual(process_kind_mock.call_args.args[3][0], "#101010")
 
+    def test_direct_build_refuses_final_over_original_before_rendering(self):
+        import asc_screens
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "iphone").mkdir()
+            original = root / "iphone" / "01.png"
+            original.write_bytes(b"original capture")
+            manifest = root / "asc_upload.json"
+            manifest.write_bytes(b"previous manifest")
+            argv = ["asc-screens", str(root), "--kind", "iphone", "--background", "#101010",
+                    "--output-root", str(root)]
+            with patch("sys.argv", argv), \
+                    patch("asc_screens.shutil.which", return_value="/usr/bin/magick"), \
+                    patch("asc_screens.require_frames_bin", return_value=Path("frames")), \
+                    patch("asc_screens.frame_inputs", side_effect=AssertionError("renderer called")):
+                with self.assertRaises(SystemExit) as raised:
+                    asc_screens.main()
+            self.assertIn("original", str(raised.exception).lower())
+            self.assertEqual(original.read_bytes(), b"original capture")
+            self.assertEqual(manifest.read_bytes(), b"previous manifest")
+            self.assertFalse((root / "_framed").exists())
+
+    def test_direct_localized_mac_final_refuses_symlink_and_hardlink_aliases(self):
+        import asc_screens
+
+        for alias in ("symlink", "hardlink"):
+            with self.subTest(alias=alias), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                source = root / "capture.png"
+                source.write_bytes(b"original capture")
+                output = root / "out" / "en-GB" / "mac" / "capture.png"
+                output.parent.mkdir(parents=True)
+                if alias == "symlink":
+                    output.symlink_to(source)
+                else:
+                    os.link(source, output)
+                argv = ["asc-screens", str(root), "--kind", "mac", "--mac-style", "fill",
+                        "--background", "#101010", "--output-root", str(root / "out")]
+                with patch("sys.argv", argv), \
+                        patch("asc_screens.shutil.which", return_value="/usr/bin/magick"), \
+                        patch("asc_screens.collect_jobs", return_value=[ImageJob(source, "mac")]), \
+                        patch("asc_screens.resolve_localized_builds", return_value=[("en-GB", {})]), \
+                        patch("asc_screens.process_kind", side_effect=AssertionError("renderer called")):
+                    with self.assertRaisesRegex(SystemExit, "original capture"):
+                        asc_screens.main()
+                self.assertEqual(source.read_bytes(), b"original capture")
+                self.assertEqual(output.read_bytes(), b"original capture")
+
     def test_zero_output_build_fails_and_keeps_the_previous_upload_manifest(self):
         import asc_screens
 
