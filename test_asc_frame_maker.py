@@ -984,6 +984,187 @@ class AscFrameMakerTests(unittest.TestCase):
                 self.assertEqual(source.read_bytes(), b"original capture")
                 self.assertEqual(output.read_bytes(), b"original capture")
 
+    def test_direct_build_refuses_locale_outside_output_root_before_rendering(self):
+        import asc_screens
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "capture.png"
+            source.write_bytes(b"original capture")
+            copy_file = root / "copy.json"
+            copy_bytes = b'{"../escaped": {"title": "Hello"}}'
+            copy_file.write_bytes(copy_bytes)
+            out = root / "out"
+            argv = ["asc-screens", str(root), "--kind", "mac", "--mac-style", "fill",
+                    "--background", "#101010", "--output-root", str(out), "--copy-file", str(copy_file)]
+            with patch("sys.argv", argv), \
+                    patch("asc_screens.shutil.which", return_value="magick"), \
+                    patch("asc_screens.collect_jobs", return_value=[ImageJob(source, "mac")]), \
+                    patch("asc_screens.process_kind", side_effect=AssertionError("renderer called")):
+                with self.assertRaises(SystemExit):
+                    asc_screens.main()
+            self.assertEqual(source.read_bytes(), b"original capture")
+            self.assertEqual(copy_file.read_bytes(), copy_bytes)
+            self.assertFalse(out.exists())
+            self.assertFalse((root / "escaped").exists())
+
+    def test_direct_build_refuses_framed_intermediate_over_an_original(self):
+        import asc_screens
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "01.png"
+            source.write_bytes(b"first capture")
+            out = root / "out"
+            original = out / "_framed" / "iphone" / "01_framed.png"
+            original.parent.mkdir(parents=True)
+            original.write_bytes(b"second capture")
+            prior = out / "asc_upload.json"
+            prior.write_bytes(b"previous manifest")
+            jobs = [ImageJob(source, "iphone"), ImageJob(original, "ipad")]
+            argv = ["asc-screens", str(root), "--kind", "iphone", "--background", "#101010",
+                    "--output-root", str(out)]
+            with patch("sys.argv", argv), \
+                    patch("asc_screens.shutil.which", return_value="magick"), \
+                    patch("asc_screens.collect_jobs", return_value=jobs), \
+                    patch("asc_screens.require_frames_bin", return_value=Path("frames")), \
+                    patch("asc_screens.frame_inputs", side_effect=AssertionError("renderer called")):
+                with self.assertRaises(SystemExit):
+                    asc_screens.main()
+            self.assertEqual(source.read_bytes(), b"first capture")
+            self.assertEqual(original.read_bytes(), b"second capture")
+            self.assertEqual(prior.read_bytes(), b"previous manifest")
+            self.assertFalse((out / "iphone").exists())
+
+    def test_direct_build_refuses_review_alias_of_copy_input_before_rendering(self):
+        import asc_screens
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "capture.png"
+            source.write_bytes(b"original capture")
+            copy_file = root / "copy.json"
+            copy_bytes = b'{"en-GB": {"title": "Hello"}}'
+            copy_file.write_bytes(copy_bytes)
+            out = root / "out"
+            out.mkdir()
+            (out / "asc_review.html").symlink_to(copy_file)
+            prior = out / "asc_upload.json"
+            prior.write_bytes(b"previous manifest")
+            argv = ["asc-screens", str(root), "--kind", "mac", "--mac-style", "fill",
+                    "--background", "#101010", "--output-root", str(out), "--copy-file", str(copy_file)]
+            with patch("sys.argv", argv), \
+                    patch("asc_screens.shutil.which", return_value="magick"), \
+                    patch("asc_screens.collect_jobs", return_value=[ImageJob(source, "mac")]), \
+                    patch("asc_screens.process_kind", side_effect=AssertionError("renderer called")):
+                with self.assertRaises(SystemExit):
+                    asc_screens.main()
+            self.assertEqual(source.read_bytes(), b"original capture")
+            self.assertEqual(copy_file.read_bytes(), copy_bytes)
+            self.assertEqual(prior.read_bytes(), b"previous manifest")
+            self.assertFalse((out / "en-GB").exists())
+
+    def test_preflight_rejects_reserved_and_colliding_locales(self):
+        from argparse import Namespace
+        from asc_screens import preflight_screenshot_destinations
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "capture.png"
+            source.write_bytes(b"original")
+            out = root / "out"
+            args = Namespace(output_root=out, mac_style="fill")
+            for locales in (("asc_review.json",), ("en-GB", "EN-gb"), ("../escape",)):
+                with self.subTest(locales=locales), self.assertRaises(SystemExit):
+                    preflight_screenshot_destinations(args, [ImageJob(source, "mac")],
+                        [(out / locale, {}) for locale in locales], [("mac", (1280, 800))])
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertFalse(out.exists())
+
+    def test_preflight_validates_raw_locale_before_joining(self):
+        import asc_screens
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "capture.png"
+            source.write_bytes(b"original")
+            out = root / "out"
+            argv = ["asc-screens", str(root), "--kind", "mac", "--mac-style", "fill",
+                    "--background", "#101010", "--output-root", str(out)]
+            for locale in (str(out / "inside"), "en/.", "en\\GB", "C:foo", "x\0y"):
+                with self.subTest(locale=locale), patch("sys.argv", argv), \
+                        patch("asc_screens.shutil.which", return_value="magick"), \
+                        patch("asc_screens.collect_jobs", return_value=[ImageJob(source, "mac")]), \
+                        patch("asc_screens.resolve_localized_builds", return_value=[(locale, {})]), \
+                        patch("asc_screens.process_kind", side_effect=AssertionError("renderer called")):
+                    with self.assertRaisesRegex(SystemExit, "Unsafe locale"):
+                        asc_screens.main()
+                self.assertFalse(out.exists())
+                self.assertEqual(source.read_bytes(), b"original")
+            self.assertEqual(asc_screens.scope_screenshot_builds(out, [("en-GB (test)%02d", {})]),
+                             [(out / "en-GB (test)%02d", {})])
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires FIFO support")
+    def test_preflight_rejects_special_file_before_render(self):
+        from argparse import Namespace
+        from asc_screens import preflight_screenshot_destinations
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "capture.png"
+            source.write_bytes(b"original")
+            out = root / "out"
+            (out / "mac").mkdir(parents=True)
+            os.mkfifo(out / "mac" / "capture.png")
+            with self.assertRaisesRegex(SystemExit, "Cannot safely use output path"):
+                preflight_screenshot_destinations(Namespace(output_root=out, mac_style="fill"),
+                    [ImageJob(source, "mac")], [(out, None)], [("mac", (1280, 800))])
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertFalse((out / "_framed").exists())
+
+    def test_wallpaper_uses_literal_output_and_root_symlink_is_allowed(self):
+        from argparse import Namespace
+        from asc_screens import mac_wallpaper_command, preflight_screenshot_destinations
+
+        output = Path("staging-%02d/wallpaper.png")
+        command = mac_wallpaper_command(Namespace(wallpaper=None), 100, 100, None, output)
+        self.assertEqual(command[-3:], ["-define", "filename:literal=true", f"PNG24:{output}"])
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "capture.png"
+            source.write_bytes(b"original")
+            (root / "actual").mkdir()
+            out = root / "linked"
+            out.symlink_to(root / "actual", target_is_directory=True)
+            preflight_screenshot_destinations(Namespace(output_root=out, mac_style="fill"),
+                [ImageJob(source, "mac")], [(out, None)], [("mac", (1280, 800))])
+            self.assertEqual(source.read_bytes(), b"original")
+
+    def test_preflight_protects_mac_support_namespace_and_allows_punctuation(self):
+        from argparse import Namespace
+        from asc_screens import preflight_screenshot_destinations
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "capture.png"
+            source.write_bytes(b"original")
+            copy = root / "copy.json"
+            copy.write_bytes(b"copy")
+            out = root / "out"
+            work = out / "en-GB (test)" / "_framed" / "mac"
+            work.mkdir(parents=True)
+            (work / "desktop-2880x1800.json").symlink_to(copy)
+            args = Namespace(output_root=out, mac_style="desktop", copy_file=copy)
+            scoped = [(out / "en-GB (test)", {})]
+            with self.assertRaises(SystemExit):
+                preflight_screenshot_destinations(args, [ImageJob(source, "mac")], scoped,
+                                                   [("mac", (2880, 1800))])
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertEqual(copy.read_bytes(), b"copy")
+            (work / "desktop-2880x1800.json").unlink()
+            preflight_screenshot_destinations(args, [ImageJob(source, "mac")], scoped,
+                                               [("mac", (2880, 1800))])
+
     def test_zero_output_build_fails_and_keeps_the_previous_upload_manifest(self):
         import asc_screens
 

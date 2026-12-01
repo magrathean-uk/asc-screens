@@ -1,5 +1,6 @@
 import datetime
 import json
+import os
 import plistlib
 import unittest
 from argparse import Namespace
@@ -134,6 +135,83 @@ class LayoutTests(unittest.TestCase):
 
 
 class RenderTests(unittest.TestCase):
+    def test_replay_paths_rewrite_only_staged_outputs_for_relative_and_absolute_roots(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for relative in (False, True):
+                stage = root / "stage"
+                output = root / "output"
+                if relative:
+                    stage = Path(os.path.relpath(stage))
+                    output = Path(os.path.relpath(output))
+                spec = {"wallpaper": str(stage / "_framed/mac/wallpaper.png"),
+                        "dock": {"tiles": [{"source": str(stage / "icon.png")}]},
+                        "jobs": [{"window": str(stage / "window.png"),
+                                  "output": str(stage / "_framed/mac/one.png")},
+                                 {"window": "source.png", "output": str(stage / "mac/two.png")}],
+                        "extra": {"keep": True}}
+                spec_path = root / "desktop-2880x1800.json"
+                spec_path.write_text(json.dumps(spec), encoding="utf-8")
+                mac.rewrite_replay_paths(spec_path, stage, output)
+                actual = json.loads(spec_path.read_text(encoding="utf-8"))
+                spec["wallpaper"] = str(output / "_framed/mac/wallpaper.png")
+                spec["jobs"][0]["output"] = str(output / "_framed/mac/one.png")
+                spec["jobs"][1]["output"] = str(output / "mac/two.png")
+                self.assertEqual(actual, spec)
+
+    def test_replay_paths_reject_escape_without_writing_spec(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stage = root / "stage"
+            spec_path = root / "desktop-2880x1800.json"
+            original = json.dumps({"wallpaper": str(stage / "wallpaper.png"),
+                                   "jobs": [{"output": str(stage / "../outside.png")}]})
+            spec_path.write_text(original, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "outside the staging root"):
+                mac.rewrite_replay_paths(spec_path, stage, root / "out")
+            self.assertEqual(spec_path.read_text(encoding="utf-8"), original)
+
+    def test_published_replay_spec_points_to_promoted_mac_intermediates(self):
+        from asc_screens import build_complete_set
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "capture.png"
+            source.write_bytes(b"original")
+            output = root / "asc_out"
+            args = Namespace(output_root=output, mac_style="desktop")
+            jobs = [ImageJob(source, "mac")]
+            size = (2880, 1800)
+            layout = mac.desktop_layout(size, [])
+
+            def render_staged(scoped_args, *_args, **_kwargs):
+                stage = Path(scoped_args.output_root)
+                folder = stage / "_framed" / "mac"
+                folder.mkdir(parents=True)
+                wallpaper = folder / "wallpaper-2880x1800.png"
+                scene = folder / "capture_desktop.png"
+                wallpaper.write_bytes(b"wallpaper")
+                scene.write_bytes(b"scene")
+                spec = mac.build_spec(size, layout, [], options(), wallpaper, True, True,
+                                      [(source, (1, 2, 3, 4), True, scene)])
+                mac.render(spec, folder, runner=lambda *_args, **_kwargs: None)
+                final = stage / "mac" / "capture.png"
+                final.parent.mkdir()
+                final.write_bytes(b"final")
+                return [final]
+
+            build_complete_set(args, jobs, [(output, None)], [("mac", size)],
+                               [], "plain", process=render_staged)
+            folder = output / "_framed" / "mac"
+            spec = json.loads((folder / "desktop-2880x1800.json").read_text(encoding="utf-8"))
+            self.assertEqual(Path(spec["wallpaper"]), folder / "wallpaper-2880x1800.png")
+            self.assertEqual(Path(spec["wallpaper"]).read_bytes(), b"wallpaper")
+            self.assertEqual(Path(spec["jobs"][0]["output"]), folder / "capture_desktop.png")
+            self.assertEqual(Path(spec["jobs"][0]["output"]).read_bytes(), b"scene")
+            self.assertEqual(Path(spec["jobs"][0]["window"]), source)
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertEqual(list((output / "_framed").glob("incomplete-*")), [])
+
     def test_render_writes_script_and_spec_then_runs_swift(self):
         calls = []
         layout = mac.desktop_layout((2880, 1800), [{"kind": "app"}, {"kind": "trash"}])

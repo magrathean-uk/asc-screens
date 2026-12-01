@@ -197,6 +197,119 @@ def require_final_outputs_distinct_from_sources(jobs, kinds, scoped_builds):
                 raise SystemExit(f"Final screenshot {output} aliases original capture {source}")
 
 
+def scope_screenshot_builds(output_root, localized_builds):
+    """Validate locale literals before Path can normalise or discard components."""
+    root = Path(output_root)
+    scoped = []
+    for locale, copy in localized_builds:
+        if locale is None:
+            scoped.append((root, copy))
+            continue
+        if (not isinstance(locale, str) or not locale or locale in (".", "..")
+                or any(char in locale for char in ("/", "\\", "\0", ":"))):
+            raise SystemExit(f"Unsafe locale output: {locale!r}")
+        scoped.append((root / locale, copy))
+    return scoped
+
+
+def preflight_screenshot_destinations(args, jobs, scoped_builds, targets):
+    """Check every selected output namespace before creating the staging directory."""
+    root = Path(args.output_root).absolute()
+    effective_root = root.resolve()
+    kinds = [kind for kind, _ in targets]
+    existing_root = root
+    while not existing_root.exists() and existing_root != existing_root.parent:
+        existing_root = existing_root.parent
+    root_device = existing_root.stat().st_dev
+    require_final_outputs_distinct_from_sources(jobs, kinds, scoped_builds)
+    protected = [Path(job.source).expanduser() for job in jobs]
+    for name in ("config", "copy_file", "mac_app", "mac_wallpaper", "frames_bin"):
+        value = getattr(args, name, None)
+        if value:
+            protected.append(Path(value).expanduser())
+    protected.extend(Path(value).expanduser() for value in
+                     (mac_desktop.split_list(getattr(args, "mac_dock", None)) or ()))
+    resolved = [path.resolve() for path in protected]
+    identities = set()
+    for path in protected:
+        try:
+            info = path.stat()
+            identities.add((info.st_dev, info.st_ino))
+        except OSError:
+            pass
+
+    def check(path, directory=False):
+        path = Path(path)
+        target = path.resolve()
+        if not target.is_relative_to(effective_root):
+            raise SystemExit(f"Cannot safely write outside output root: {path}")
+        parent = path if directory else path.parent
+        while parent != root and parent != parent.parent:
+            if parent.is_symlink() or (parent.exists() and
+                    (not parent.is_dir() or parent.stat().st_dev != root_device)):
+                raise SystemExit(f"Cannot safely write through {parent}")
+            parent = parent.parent
+        for source, real in zip(protected, resolved):
+            if target == real or (directory and real.is_relative_to(target) and path == root / "_framed"):
+                raise SystemExit(f"Cannot overwrite source or configuration: {path} ({source})")
+            if source.is_dir() and target.is_relative_to(real):
+                raise SystemExit(f"Cannot write inside source or configuration: {path} ({source})")
+        if path != root and path.is_symlink():
+            raise SystemExit(f"Cannot safely write symlink: {path}")
+        if path.exists():
+            info = path.stat()
+            if (info.st_dev, info.st_ino) in identities:
+                raise SystemExit(f"Cannot overwrite source or configuration: {path}")
+            if directory and info.st_dev != root_device:
+                raise SystemExit(f"Cannot safely use mounted output path: {path}")
+            if (directory and not stat.S_ISDIR(info.st_mode)) or (not directory and not stat.S_ISREG(info.st_mode)):
+                raise SystemExit(f"Cannot safely use output path: {path}")
+            if not directory and info.st_nlink > 1:
+                raise SystemExit(f"Cannot safely replace hardlinked output: {path}")
+
+    check(root, directory=True)
+    stage_parent = root / "_framed"
+    check(stage_parent, directory=True)
+    check(stage_parent / ".asc-screens-promotion.lock")
+    for name in ("asc_review.json", "asc_review.html", "asc_upload.json"):
+        check(root / name)
+    seen = set()
+    for scoped_root, _copy in scoped_builds:
+        scoped_root = Path(scoped_root).absolute()
+        try:
+            relative = scoped_root.relative_to(root)
+        except ValueError:
+            raise SystemExit(f"Cannot safely stage output outside {root}: {scoped_root}")
+        parts = relative.parts
+        if len(parts) > 1 or any(part in (".", "..") for part in parts):
+            raise SystemExit(f"Unsafe locale output: {scoped_root}")
+        key = tuple(part.casefold() for part in parts)
+        if key in seen or (parts and parts[0].casefold() in {"iphone", "ipad", "mac", "_framed", "asc_review.json", "asc_review.html", "asc_upload.json"}):
+            raise SystemExit(f"Colliding locale output: {scoped_root}")
+        seen.add(key)
+        check(scoped_root, directory=True)
+        for kind, _size in targets:
+            selected = [job for job in jobs if job.device == kind]
+            if not selected:
+                continue
+            check(scoped_root / kind, directory=True)
+            for job in selected:
+                check(output_path_for_source(scoped_root / kind, job.source))
+            if kind in ("iphone", "ipad") or (kind == "mac" and mac_style(args) != "fill"):
+                work = scoped_root / "_framed" / kind
+                check(work, directory=True)
+                # Mac renderer owns its support names. Inspect its entire existing
+                # output namespace so all of them receive the same protection.
+                if work.exists():
+                    for parent, dirs, files in os.walk(work, followlinks=False):
+                        for name in dirs:
+                            check(Path(parent) / name, directory=True)
+                        for name in files:
+                            check(Path(parent) / name)
+                for job in selected:
+                    if kind != "mac":
+                        check(work / f"{job.source.stem}_framed.png")
+
 def literal_png_output(path):
     # ImageMagick otherwise expands scene patterns such as %02d in any path component.
     return ["-define", "filename:literal=true", f"PNG24:{path}"]
@@ -636,7 +749,7 @@ def mac_wallpaper_command(options, width, height, background_colors, output):
                   "-gravity", "center", "-extent", f"{width}x{height}"]
     else:
         source = ["magick", *background_command(width, height, background_colors or DEFAULT_BACKGROUND)]
-    return [*source, "-alpha", "off", "-colorspace", "sRGB", "-depth", "8", "-strip", f"PNG24:{output}"]
+    return [*source, "-alpha", "off", "-colorspace", "sRGB", "-depth", "8", "-strip", *literal_png_output(output)]
 
 
 def preflight_mac_desktop(args, jobs=None, kinds=("mac",)):
@@ -1232,6 +1345,10 @@ def build_complete_set(args, jobs, scoped_builds, targets, background_colors, te
                 if dest.is_symlink() or (dest.exists() and (not dest.is_file() or dest.stat().st_nlink > 1
                                                            or (dest.stat().st_dev, dest.stat().st_ino) in identities)):
                     raise SystemExit(f"Cannot safely replace {dest}")
+            for source, dest in zip(intermediates, intermediate_destinations):
+                if (dest.parent.name == "mac" and dest.parent.parent.name == "_framed"
+                        and re.fullmatch(r"desktop-\d+x\d+\.json", dest.name)):
+                    mac_desktop.rewrite_replay_paths(source, stage, root)
             backup = Path(tempfile.mkdtemp(prefix="backup-", dir=stage))
             backups = {}
             for index, dest in enumerate(destinations):
@@ -1476,9 +1593,8 @@ def main():
     kinds = [kind for kind, _size in expand_export_targets(args.kind)]
     require_unique_output_names([job for job in jobs if job.device in kinds])
     localized_builds = resolve_localized_builds(args.copy_file, args.locale)
-    scoped_builds = [(Path(args.output_root) / locale if locale else Path(args.output_root), copy)
-                     for locale, copy in localized_builds]
-    require_final_outputs_distinct_from_sources(jobs, kinds, scoped_builds)
+    scoped_builds = scope_screenshot_builds(args.output_root, localized_builds)
+    preflight_screenshot_destinations(args, jobs, scoped_builds, expand_export_targets(args.kind))
     if needs_frames(jobs, kinds, mac_style(args)):
         args.frames_bin = str(require_frames_bin(args.frames_bin))
     preflight_mac_desktop(args, jobs, kinds)

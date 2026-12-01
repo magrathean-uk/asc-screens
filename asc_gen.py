@@ -18,7 +18,8 @@ from asc_screens import (
     process_kind,
     require_frames_bin,
     require_outputs,
-    require_final_outputs_distinct_from_sources,
+    preflight_screenshot_destinations,
+    scope_screenshot_builds,
     resolve_background_palette,
     require_unique_output_names,
     resolve_localized_builds,
@@ -239,21 +240,22 @@ def main():
     output_root = ask("8. Output folder", "asc_out")
     print(f"Output: {output_root}")
     print(f"Theme: {', '.join(background_colors)}")
-    scoped_builds = [(Path(output_root) / build_locale if build_locale else Path(output_root), copy)
-                     for build_locale, copy in resolve_localized_builds(copy_file, locale)]
-    require_final_outputs_distinct_from_sources(jobs, resolved_kinds, scoped_builds)
+    scoped_builds = scope_screenshot_builds(output_root, resolve_localized_builds(copy_file, locale))
     args = Namespace(
         output_root=output_root,
-        frames_bin=str(require_frames_bin()) if needs_frames(jobs, resolved_kinds, "framed") else default_frames_bin(),
+        copy_file=copy_file,
+        frames_bin=default_frames_bin(),
         frame_color="Silver",
         validate=True,
         mac_style="framed",
         mac_app=mac_app,
         mac_app_name=mac_app_name,
     )
-    preflight_mac_desktop(args, jobs, resolved_kinds)
-
     targets = [target for kind in kinds for target in expand_export_targets(kind)]
+    preflight_screenshot_destinations(args, jobs, scoped_builds, targets)
+    if needs_frames(jobs, resolved_kinds, "framed"):
+        args.frames_bin = str(require_frames_bin())
+    preflight_mac_desktop(args, jobs, resolved_kinds)
     outputs = build_complete_set(args, jobs, scoped_builds, targets, background_colors, template, process=process_kind)
     print(f"Done: {len(outputs)} screenshots")
 
