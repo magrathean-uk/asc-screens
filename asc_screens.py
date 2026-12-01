@@ -819,7 +819,19 @@ def manifest_check_files(source, root):
                         continue
                     # A stored path is only a hint between reconstructed candidates.
                     hint = entry.get("path")
-                    hinted = [path for path in candidates if isinstance(hint, str) and Path(hint).absolute() == path.absolute()]
+                    hinted = []
+                    if isinstance(hint, str):
+                        hint_path = Path(hint)
+                        for candidate in candidates:
+                            relative = candidate.relative_to(root)
+                            anchored = (Path(root.name) / relative).parts
+                            if (hint_path.is_absolute() and hint_path == candidate.absolute()) or (
+                                not hint_path.is_absolute() and
+                                (hint_path == relative or hint_path.parts[-len(anchored):] == anchored)
+                            ):
+                                hinted.append(candidate)
+                    if len(hinted) > 1:
+                        raise ValueError(f"ambiguous default locale hint: {filename}")
                     existing = [path for path in candidates
                                 if path.resolve().is_relative_to(root.resolve()) and path.is_file()]
                     if hinted:

@@ -291,6 +291,29 @@ class AscFrameMakerTests(unittest.TestCase):
                 self.assertEqual(asc_screens.validate_existing_images(actual.parent), 0)
                 self.assertEqual(validate.call_args.kwargs["files"], [actual])
 
+    def test_relative_default_hint_survives_cwd_change_and_missing_actual(self):
+        import asc_screens
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "build" / "asc_out"
+            stale = root / "iphone" / "shot.png"
+            actual = root / "default" / "iphone" / "shot.png"
+            stale.parent.mkdir(parents=True)
+            stale.touch()
+            actual.parent.mkdir(parents=True)
+            (root / "asc_upload.json").write_text(json.dumps({"locales": {"default": {"iphone": [
+                {"filename": "shot.png", "path": "asc_out/default/iphone/shot.png"}]}}}))
+            cwd = os.getcwd()
+            try:
+                os.chdir(tmp)
+                with patch("asc_screens.validate_output_dir") as validate, \
+                        patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                    self.assertEqual(asc_screens.validate_existing_images(root), 1)
+                    self.assertIn(str(actual), stderr.getvalue())
+                    self.assertEqual(asc_screens.validate_existing_images(stale.parent), 1)
+                    validate.assert_not_called()
+            finally:
+                os.chdir(cwd)
+
     def test_nested_raw_family_ignores_unrelated_manifest(self):
         import asc_screens
         with TemporaryDirectory() as tmp:
