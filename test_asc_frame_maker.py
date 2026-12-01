@@ -87,6 +87,22 @@ class AscFrameMakerTests(unittest.TestCase):
             self.assertEqual(staged_files[0].read_text(encoding="utf-8"), "started")
             self.assertEqual(capture.read_bytes(), b"original")
 
+            def finish_render(scoped_args, *_args, **_kwargs):
+                staged_final = Path(scoped_args.output_root) / "mac" / "capture.png"
+                staged_final.parent.mkdir(parents=True)
+                staged_final.write_bytes(b"published")
+                return [staged_final]
+
+            published = asc_screens.build_complete_set(args, jobs, builds, targets, [], "plain", process=finish_render)
+            self.assertFalse((root / "out").exists())
+            final = output / "mac" / "capture.png"
+            self.assertEqual(published, [final])
+            self.assertEqual(final.read_bytes(), b"published")
+            upload = json.loads((output / "asc_upload.json").read_text(encoding="utf-8"))
+            self.assertEqual(upload["locales"]["default"]["mac"][0]["path"], str(final))
+            self.assertTrue((output / "asc_review.html").is_file())
+            self.assertTrue((output / "asc_review.json").is_file())
+
     def test_target_for_kind(self):
         self.assertEqual(target_for_kind("iphone"), (1320, 2868))
         self.assertEqual(target_for_kind("ipad"), (2064, 2752))

@@ -328,7 +328,7 @@ def replace_text_file(path, text):
     A symlink at ``path`` is replaced rather than followed, and a failed write leaves the
     previous file untouched (the temporary file is removed)."""
     path = Path(path)
-    descriptor, name = mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    descriptor, name = mkstemp(dir=path.parent.resolve(), prefix=f".{path.name}.", suffix=".tmp")
     pending = Path(name)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
