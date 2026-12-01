@@ -3,12 +3,14 @@ import unittest
 import json
 import os
 import shutil
+from html.parser import HTMLParser
 import subprocess
 from pathlib import Path
 from subprocess import CalledProcessError
 from tempfile import TemporaryDirectory
 from argparse import Namespace
 from unittest.mock import patch
+from urllib.parse import unquote, urlsplit
 
 from asc_creative import RUN_ID_ENV
 from asc_screens import (
@@ -595,6 +597,74 @@ class AscFrameMakerTests(unittest.TestCase):
         self.assertIn("01-login.png", html)
         self.assertIn("en-GB", html)
         self.assertIn("iphone", html)
+
+    def test_contact_sheet_escapes_labels_and_links_to_moved_images(self):
+        class CardParser(HTMLParser):
+            def __init__(self):
+                super().__init__(convert_charrefs=True)
+                self.cards = []
+                self.current = None
+                self.text_tag = None
+
+            def handle_starttag(self, tag, attrs):
+                attrs = dict(attrs)
+                if tag == "article":
+                    self.current = {"headings": [], "paragraphs": [], "links": [], "images": []}
+                    self.cards.append(self.current)
+                elif self.current is not None:
+                    if tag in ("h2", "p"):
+                        self.text_tag = tag
+                    elif tag == "a":
+                        self.current["links"].append(attrs)
+                    elif tag == "img":
+                        self.current["images"].append(attrs)
+                    else:
+                        raise AssertionError(f"Unexpected card element: {tag}")
+
+            def handle_endtag(self, tag):
+                if tag in ("h2", "p"):
+                    self.text_tag = None
+                elif tag == "article":
+                    self.current = None
+
+            def handle_data(self, data):
+                if self.current is not None and self.text_tag:
+                    key = "headings" if self.text_tag == "h2" else "paragraphs"
+                    self.current[key].append(data)
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "review"
+            locale = "en&é" if os.name == "nt" else 'en<&"é'
+            filename = "02 100% #&é.png" if os.name == "nt" else '02 100% #?&"é.png'
+            paths = [
+                root / locale / "iphone" / filename,
+                root / locale / "iphone" / "01-first.png",
+            ]
+            for index, path in enumerate(paths):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(f"fixture-{index}".encode())
+            original_bytes = {path.name: path.read_bytes() for path in paths}
+            write_contact_sheet(root, paths)
+            moved = Path(tmp) / "moved"
+            root.rename(moved)
+            parser = CardParser()
+            parser.feed((moved / "asc_review.html").read_text(encoding="utf-8"))
+
+            self.assertEqual(len(parser.cards), 2)
+            for card, path in zip(parser.cards, sorted(paths)):
+                self.assertEqual(card["headings"], [f"{locale} / iphone"])
+                self.assertEqual(card["paragraphs"], [path.name])
+                self.assertEqual(len(card["links"]), 1)
+                self.assertEqual(len(card["images"]), 1)
+                url = card["links"][0]["href"]
+                self.assertEqual(card["images"][0], {"src": url, "alt": path.name})
+                parsed = urlsplit(url)
+                self.assertFalse(parsed.scheme or parsed.netloc or parsed.query or parsed.fragment)
+                self.assertEqual((moved / unquote(parsed.path)).read_bytes(), original_bytes[path.name])
+            self.assertIn("%25", parser.cards[1]["links"][0]["href"])
+            self.assertIn("%23", parser.cards[1]["links"][0]["href"])
+            if "?" in filename:
+                self.assertIn("%3F", parser.cards[1]["links"][0]["href"])
 
     def test_load_localizations_reads_locale_copy(self):
         with TemporaryDirectory() as tmp:

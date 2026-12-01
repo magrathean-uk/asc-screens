@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import colorsys
+from html import escape
 from contextlib import contextmanager
 import json
 import os
@@ -14,6 +15,7 @@ import textwrap
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 import asc_mac_desktop as mac_desktop
 from asc_creative import (CREATIVE_PROFILES, check_creative_assets, file_sha256, load_creative_design,
@@ -1471,13 +1473,16 @@ def write_contact_sheet(output_root, outputs):
             locale = "default"
         else:
             raise ValueError(f"Unexpected output path: {path}")
+        url = escape(quote(relative.as_posix(), safe="/"), quote=True)
+        label = escape(filename, quote=True)
+        heading = escape(f"{locale} / {family}", quote=True)
         cards.append(
             "\n".join(
                 [
                     '<article class="card">',
-                    f"<h2>{locale} / {family}</h2>",
-                    f'<img src="{relative.as_posix()}" alt="{filename}">',
-                    f"<p>{filename}</p>",
+                    f"<h2>{heading}</h2>",
+                    f'<a href="{url}"><img src="{url}" alt="{label}"></a>',
+                    f"<p>{label}</p>",
                     "</article>",
                 ]
             )
