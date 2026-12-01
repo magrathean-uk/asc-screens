@@ -42,17 +42,51 @@ Requirements:
 The minimum is Python 3.11 because Python 3.10 reaches its scheduled end of
 support in October 2026.
 
-Clone or otherwise obtain a checkout, then run from that checkout. The virtual environment keeps the install inside the checkout instead of a user-level Python location:
+Clone or otherwise obtain a checkout, then run from that checkout. Create an isolated virtual environment outside the checkout:
 
 ```bash
-python3 -m venv .venv
-. .venv/bin/activate
-clean-development run --session session-only -- python3 -m pip install -e .
+venv_dir=$(mktemp -d "${TMPDIR:-/tmp}/asc-screens-venv.XXXXXX")
+python3 -m venv "$venv_dir"
+. "$venv_dir/bin/activate"
+python3 -m pip install -e .
 ```
 
 The editable install registers `asc-screens`, `asc-gen`, `asc-screens-ci`, and
 `asc-screens-campaign`. ImageMagick, Apple Frames and FFmpeg are external tools
-and must be installed separately.
+and must be installed separately. Check local tools as needed:
+
+```bash
+python3 --version
+magick -version
+frames --version   # only for device framing
+frames doctor      # checks the separately installed asset pack
+ffmpeg -version    # only for previews
+swift --version    # only for Mac desktop rendering
+```
+
+The local review on 1 December 2026 used Frames CLI 1.8.0, checkout revision
+`6ba4ed3baf8204623fe029fcddf4759c5f9fb58d`, with a separate v4 asset pack.
+`frames doctor` reported that pack usable but older than some newer devices.
+The CLI revision does not identify the artwork pack; check the pack on your own
+machine and record both for reproducible renders.
+
+### Try a local synthetic build
+
+With the isolated environment active and ImageMagick installed, generate a
+synthetic Mac capture in a fresh temporary directory. This `fill` example needs
+no Frames, Swift, account, or real screenshots:
+
+```bash
+work_dir=$(mktemp -d "${TMPDIR:-/tmp}/asc-screens-example.XXXXXX")
+mkdir -p "$work_dir/source/mac"
+magick -size 800x500 xc:'#336699' "$work_dir/source/mac/demo.png"
+asc-screens "$work_dir/source" --kind mac --mac-style fill --background '#336699' --output-root "$work_dir/source/asc_out"
+asc-screens --check "$work_dir/source/asc_out/mac"
+```
+
+The output is `$work_dir/source/asc_out/mac/demo.png`. The explicit check reports one
+validated Mac screenshot; inspect the output and the review sheet under
+`$work_dir/source/asc_out` before using a real set. The directory is disposable.
 
 ### Build screenshots
 
@@ -201,7 +235,7 @@ Use `--check` to validate an existing directory of screenshot files without fram
 asc-screens --check ./existing-screenshots
 ```
 
-Discovery skips paths containing `asc_out` or `_framed`, including in check mode. To check exported images separately, copy them into a directory without those names. Check mode classifies by dimensions even when named device folders were used for rendering.
+Pass an export directory explicitly, for example `asc-screens --check ./asc_out/iphone`, to check its final images. Framing intermediates under `_framed` are excluded. Check mode classifies by dimensions even when named device folders were used for rendering; an empty selection fails.
 
 Validation accepts PNG, JPG, and JPEG files only. It checks the local target table and rejects PNG transparency. The table contains these portrait iPhone/iPad dimensions and their landscape reversals, plus the listed Mac sizes:
 
@@ -249,10 +283,9 @@ reducing type size before adding lines. Long copy fails if it cannot fit legibly
 Device compositions require the local Apple Frames CLI and assets. Configure
 Frames normally, set `FRAMES_ASSETS`, or add `frame_assets` to the design JSON.
 Paths expand environment variables and `~`; relative paths resolve beside the
-recipe. For a local frame pack in the development library, use
-`"frame_assets": "$BOLYKI_DEV_LIBS/frames-apple401"` and set `BOLYKI_DEV_LIBS`
-to that library's directory. The examples reference an installed local pack;
-rendering does not download frame assets. Optional `frame_device` selects a
+recipe. A recipe that sets `frame_assets` selects that directory explicitly; replace it
+with a path to an installed local pack when moving the recipe to another machine.
+Rendering does not download frame assets. Optional `frame_device` selects a
 compatible model variant and `frame_color` selects an available colour. Silver
 is preferred when available. `frames_bin` can select a local CLI; direct
 `--frames-bin` and `--frame-color` overrides also apply to composed designs.
@@ -360,7 +393,12 @@ does not reproduce Apple's product-page preview or imply approval.
 captures, copy, icon, and colours. The included
 [`portfolio.curated.json`](examples/portfolio.curated.json) records the local
 Nodex, Termex, Codexex, Tesatlas, and Tescam selections. Paths assume these app
-checkouts sit beside `asc-screens`; change them for another machine.
+checkouts sit beside `asc-screens`; change them for another machine. The example
+also sets `frame_assets` to `$BOLYKI_DEV_LIBS/frames-apple401` in several
+entries. Set `BOLYKI_DEV_LIBS` to a directory containing that pack, or substitute
+each `frame_assets` value in a local copy of the JSON with your installed pack
+path. An explicit recipe path takes precedence over `FRAMES_ASSETS`, and must
+exist even for `--list`. Preserve relative source paths when moving the copy.
 
 ```bash
 asc-screens-campaign --config examples/portfolio.curated.json --list
@@ -425,6 +463,12 @@ leaves the previous manifest in place and the wrapper stops. Every manifest entr
 `sha256` of its file and upload preflight refuses a changed or unhashed file, so a failed rebuild
 cannot hand off screenshots the manifest did not list; rebuild to fix it.
 
+The CI modes have distinct effects:
+
+- `--fingerprint-only` prints the cache key and may write `GITHUB_OUTPUT`; it does not build, authenticate or upload.
+- `--dry-run` validates the existing local upload manifest and prints a plan; it does not build, authenticate or upload.
+- A normal run skips a matching marker, otherwise builds and replaces the configured remote screenshot sets. `--force` bypasses the marker.
+
 Print the cache key without building or uploading:
 
 ```bash
@@ -449,7 +493,7 @@ placement assignment are separate from submission and publication.
 
 ### Development
 
-This project follows [Clean Development](https://github.com/magrathean-uk/clean-development): run installs, builds and tests through `clean-development run --session session-only -- <command>` so no tool state is created under `~`. See the Clean development section of [AGENTS.md](AGENTS.md).
+Use an isolated environment for local work and keep generated outputs outside the checkout when practical. See [CONTRIBUTING.md](.github/CONTRIBUTING.md) for focused checks.
 
 Run the test suite from the checkout:
 
