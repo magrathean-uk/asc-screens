@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from asc_creative import RUN_ID_ENV, file_sha256
-from asc_screens import load_config
+from asc_screens import image_size, load_config
 
 from asc_mac_desktop import split_list
 
@@ -272,6 +272,28 @@ SUPPORTED_SCREENSHOT_SLOTS = {
     "ipad": frozenset(f"{prefix}IPAD_{size}" for prefix in ("APP_", "IMESSAGE_APP_") for size in _IPAD_SIZES),
     "mac": frozenset({"APP_DESKTOP"}),
 }
+# Offline dimensions from asc 5.14.3 `screenshots sizes --all` (captured 2026-12-01).
+# iMessage slots share the corresponding app slot dimensions.
+SLOT_DIMENSIONS = {
+    'DESKTOP': ((1280, 800), (1440, 900), (2560, 1600), (2880, 1800)),
+    'IPAD_105': ((1668, 2224), (2224, 1668)),
+    'IPAD_97': ((1536, 2048), (2048, 1536)),
+    'IPAD_PRO_129': ((2048, 2732), (2732, 2048)),
+    'IPAD_PRO_3GEN_11': ((1488, 2266), (1640, 2360), (1668, 2388), (1668, 2420), (2266, 1488), (2360, 1640), (2388, 1668), (2420, 1668)),
+    'IPAD_PRO_3GEN_129': ((2048, 2732), (2064, 2752), (2732, 2048), (2752, 2064)),
+    'IPHONE_35': ((640, 960), (960, 640)),
+    'IPHONE_40': ((640, 1136), (1136, 640)),
+    'IPHONE_47': ((750, 1334), (1334, 750)),
+    'IPHONE_55': ((1242, 2208), (2208, 1242)),
+    'IPHONE_58': ((1080, 2340), (1125, 2436), (1170, 2532), (2340, 1080), (2436, 1125), (2532, 1170)),
+    'IPHONE_61': ((1179, 2556), (1206, 2622), (2556, 1179), (2622, 1206)),
+    'IPHONE_65': ((1242, 2688), (1284, 2778), (2688, 1242), (2778, 1284)),
+    'IPHONE_67': ((1260, 2736), (1290, 2796), (1320, 2868), (2736, 1260), (2796, 1290), (2868, 1320)),
+    'IPHONE_69': ((1260, 2736), (1290, 2796), (1320, 2868), (2736, 1260), (2796, 1290), (2868, 1320)),
+    'IPHONE_DUO': ((1398, 2034), (2007, 2853), (2034, 1398), (2853, 2007)),
+}
+
+
 FAMILY_NAME_PREFIX = {"iphone": "IPHONE_", "ipad": "IPAD_", "mac": "DESKTOP"}
 
 
@@ -294,6 +316,19 @@ def check_device_type(device_type, family):
     if canonical not in SUPPORTED_SCREENSHOT_SLOTS[family]:
         raise SystemExit(f"device_type_map {canonical} is not a supported {family} screenshot slot; "
                          f"asc supports: {', '.join(sorted(SUPPORTED_SCREENSHOT_SLOTS[family]))}")
+
+
+def check_screenshot_dimensions(path, device_type):
+    canonical = canonical_device_type(device_type)
+    name = canonical.removeprefix("IMESSAGE_APP_").removeprefix("APP_")
+    try:
+        dimensions = image_size(path)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise SystemExit(f"Cannot read screenshot dimensions for {path}: {exc}") from exc
+    if dimensions not in SLOT_DIMENSIONS[name]:
+        raise SystemExit(f"Screenshot {path} dimensions {dimensions[0]}x{dimensions[1]} are incompatible "
+                         f"with {canonical}; accepted dimensions: "
+                         + ", ".join(f"{width}x{height}" for width, height in SLOT_DIMENSIONS[name]))
 
 
 def asc_locale(config, locale):
@@ -375,6 +410,7 @@ def preflight_upload_manifest(config, run_id=None):
                     if recorded != path:
                         raise SystemExit(f"Manifest screenshot path does not match its set: {recorded}")
                 check_content_hash(path, entry)
+                check_screenshot_dimensions(path, device_type)
                 declared.add(path)
             actual = {path.resolve() for path in directory.rglob("*") if path.is_file() and path.suffix.lower() in {".png", ".jpg", ".jpeg"}}
             if len(declared) != len(entries) or actual != declared:

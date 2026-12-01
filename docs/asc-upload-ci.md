@@ -93,6 +93,13 @@ slots in `asc screenshots sizes --all` (asc 5.14.3): `IPHONE_*` and `IPAD_*` siz
 `IMESSAGE_APP_` forms, and `DESKTOP`. `iphone_67` is a valid iPhone override; `IPHONE_999`,
 `IPAD_BOGUS` and `IMESSAGE_APP_DESKTOP` are refused. Every set is checked before the first
 replacement, so a valid iPad set is never replaced ahead of an invalid iPhone one.
+Preflight also reads each screenshot's actual pixel dimensions with ImageMagick and checks
+those dimensions against the selected slot using the offline asc 5.14.3 catalogue captured
+on 1 December 2026. For example, 1206×2622 belongs to `IPHONE_61`; the large `IPHONE_67`
+and `IPHONE_69` slots accept 1260×2736, 1290×2796 and 1320×2868. Landscape equivalents
+are accepted. Keep medium and large sets in separate output roots and select the matching
+slot in each configuration. A mismatch or unreadable image stops before authentication or
+replacement, including during `--dry-run`; no catalogue lookup or network call is needed.
 
 ### Run ownership
 
