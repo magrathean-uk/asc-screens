@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import uuid
@@ -338,13 +339,15 @@ def asc_locale(config, locale):
 def check_content_hash(path, entry):
     """Refuse a file whose bytes differ from the sha256 the manifest recorded when it was written."""
     recorded = entry.get("sha256")
-    if not isinstance(recorded, str) or not recorded:
+    if recorded is None or recorded == "":
         raise SystemExit(f"Manifest entry for {path} has no sha256; the manifest predates content binding, rebuild it")
+    if not isinstance(recorded, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", recorded):
+        raise SystemExit(f"Manifest entry for {path} has malformed sha256; rebuild it")
     try:
         actual = file_sha256(path)
     except OSError as exc:  # unreadable, or removed since the is_file() check
         raise SystemExit(f"{path} cannot be read to check it against the manifest: {exc}; rebuild before uploading") from exc
-    if actual != recorded:
+    if actual != recorded.lower():
         raise SystemExit(f"{path} changed since the manifest was written (sha256 mismatch); rebuild before uploading")
 
 
@@ -538,8 +541,18 @@ def run_ci(config, cache_dir=None, force=False, asc_bin="asc", runner=subprocess
     # The renderer stamps this id into its manifest and the upload refuses any other, so a stale
     # manifest or another build in the same output root never reaches a --replace command.
     run_id = uuid.uuid4().hex
-    run_command(["asc-screens", "--config", str(config.asc_screens_config)], runner=runner,
-                env={**os.environ, RUN_ID_ENV: run_id})
+    try:
+        run_command(["asc-screens", "--config", str(config.asc_screens_config)], runner=runner,
+                    env={**os.environ, RUN_ID_ENV: run_id})
+    except subprocess.CalledProcessError as error:
+        if error.stderr:
+            print(error.stderr, file=sys.stderr, end="" if str(error.stderr).endswith("\n") else "\n")
+        status = error.returncode if error.returncode > 0 else 128 - error.returncode
+        print(f"Renderer failed for config {config.asc_screens_config} (exit {status})", file=sys.stderr)
+        raise SystemExit(status) from None
+    except KeyboardInterrupt:
+        print(f"Renderer interrupted for config {config.asc_screens_config} (exit 130)", file=sys.stderr)
+        raise SystemExit(130) from None
     upload_screenshots(config, asc_bin=asc_bin, runner=runner, run_id=run_id)
     cache_dir.mkdir(parents=True, exist_ok=True)
     marker.touch()

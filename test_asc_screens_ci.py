@@ -531,6 +531,31 @@ class AscScreensCiTests(ScreenshotDimensionsFixture, unittest.TestCase):
             self.assertIn(["asc-screens", "--config", str((root / "asc-screens.json").resolve())], calls)
             self.assertTrue((root / ".asc-screens-cache" / f"{config.cache_key}.done").exists())
 
+    def test_renderer_failure_and_interruption_stop_before_upload(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "asc-screens.json").write_text("{}")
+            ci_config = root / "ci.json"
+            ci_config.write_text(json.dumps({"asc_screens_config": "asc-screens.json"}))
+            config = load_ci_config(ci_config)
+            for error, code in ((subprocess.CalledProcessError(7, ["asc-screens"], stderr="renderer detail"), 7),
+                                (subprocess.CalledProcessError(-15, ["asc-screens"]), 143),
+                                (KeyboardInterrupt(), 130)):
+                calls = []
+                def runner(cmd, **kwargs):
+                    calls.append(cmd)
+                    raise error
+                with self.subTest(code=code), patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                    with self.assertRaises(SystemExit) as failure:
+                        run_ci(config, cache_dir=root / "cache", runner=runner)
+                    self.assertEqual(failure.exception.code, code)
+                    self.assertIn("Renderer", stderr.getvalue())
+                    self.assertIn(str(config.asc_screens_config), stderr.getvalue())
+                    if code == 7:
+                        self.assertIn("renderer detail", stderr.getvalue())
+                    self.assertEqual(len(calls), 1)
+                    self.assertFalse((root / "cache").exists())
+
     def creative_fixture(self, root, target=None, media_type="image"):
         out = root / "out"
         out.mkdir()
@@ -1192,21 +1217,31 @@ class ManifestContentBindingTests(ScreenshotDimensionsFixture, unittest.TestCase
             self.assertEqual(calls, [])
 
     def test_creative_asset_without_a_hash_is_refused_with_a_rebuild_message(self):
-        for value in (None, "", 7):
+        for value in (None, "", 7, "0" * 63, "z" * 64):
             with self.subTest(sha256=value), TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 self.creative_manifest(root, sha256=value)
                 config = self.config_for(root)
-                if value is None:
+                if value is None or value == "":
                     expected = r"header\.png.*no sha256.*rebuild"
                 else:
-                    expected = r"header\.png.*(no sha256|changed since the manifest)"
+                    expected = r"header\.png.*malformed sha256.*rebuild"
                 calls = []
                 with self.assertRaisesRegex(SystemExit, expected):
                     run_ci(config, dry_run=True)
                 with self.assertRaisesRegex(SystemExit, expected):
                     upload_screenshots(config, runner=self.runner(calls))
                 self.assertEqual(calls, [])
+
+    def test_uppercase_valid_digest_matches_file(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            asset = self.creative_manifest(root)
+            manifest_path = root / "out" / "asc_upload.json"
+            manifest = json.loads(manifest_path.read_text())
+            manifest["creative_assets"][0]["sha256"] = self.sha(asset).upper()
+            manifest_path.write_text(json.dumps(manifest))
+            self.assertTrue(run_ci(self.config_for(root), dry_run=True)["commands"])
 
     def test_a_listed_file_that_cannot_be_read_is_a_clean_refusal(self):
         with TemporaryDirectory() as tmp:

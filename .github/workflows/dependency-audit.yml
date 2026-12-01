@@ -1,4 +1,4 @@
-name: 🛡️ Dependency & License Audit
+name: Advisory audit of Python environment
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
 
 jobs:
   audit:
-    name: pip-audit security check
+    name: pip-audit environment scan (advisory)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -22,6 +22,6 @@ jobs:
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
           if [ -f pyproject.toml ]; then pip install .; fi
           pip install pip-audit
-      - name: Run pip-audit vulnerability scan
+      - name: Run non-blocking pip-audit environment scan
         run: |
-          pip-audit --progress-spinner off || echo "Audit completed with warnings"
+          pip-audit --progress-spinner off || echo "Advisory environment scan reported findings or an error; inspect the output above"
