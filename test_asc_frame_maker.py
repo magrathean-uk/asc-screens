@@ -240,6 +240,68 @@ class AscFrameMakerTests(unittest.TestCase):
                 self.assertEqual(asc_screens.validate_existing_images(root), 0)
                 self.assertEqual(validate.call_args.kwargs["files"], [root / "iphone" / "final.png"])
 
+    def test_manifest_family_controls_validation_including_landscape_ipad(self):
+        import asc_screens
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "out"
+            for family in ("iphone", "ipad"):
+                (root / family).mkdir(parents=True)
+                (root / family / "shot.png").touch()
+            (root / "asc_upload.json").write_text(json.dumps({"locales": {"default": {
+                "iphone": [{"filename": "shot.png"}], "ipad": [{"filename": "shot.png"}]}}}))
+            sizes = {"iphone": (2064, 2752), "ipad": (2752, 2064)}
+            def validate(directory, kind, files):
+                reports = tuple(asc_screens.validate_screenshot_file(p, kind, size_reader=lambda _: sizes[kind],
+                                                                     alpha_reader=lambda _: False) for p in files)
+                passed = sum(report.ok for report in reports)
+                return asc_screens.ValidationSummary(len(reports), passed, len(reports) - passed, reports)
+            with patch("asc_screens.validate_output_dir", side_effect=validate), \
+                    patch("sys.stdout", new_callable=io.StringIO) as output:
+                self.assertEqual(asc_screens.validate_existing_images(root), 1)
+                self.assertIn("FAIL", output.getvalue())
+                self.assertIn("OK", output.getvalue())
+
+    def test_default_locale_directory_is_reconstructed_safely(self):
+        import asc_screens
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "out"
+            family = root / "default" / "iphone"
+            family.mkdir(parents=True)
+            (family / "shot.png").touch()
+            (root / "asc_upload.json").write_text(json.dumps({"locales": {"default": {"iphone": [
+                {"filename": "shot.png", "path": "/elsewhere/shot.png"}]}}}))
+            with patch("asc_screens.validate_output_dir", return_value=asc_screens.ValidationSummary(1, 1, 0, ())) as validate:
+                self.assertEqual(asc_screens.validate_existing_images(root), 0)
+                self.assertEqual(validate.call_args.kwargs["files"], [family / "shot.png"])
+
+    def test_nested_raw_family_ignores_unrelated_manifest(self):
+        import asc_screens
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "out"
+            raw = root / "captures" / "iphone"
+            raw.mkdir(parents=True)
+            (raw / "shot.png").touch()
+            (root / "asc_upload.json").write_text(json.dumps({"locales": {"default": {"iphone": [
+                {"filename": "other.png"}]}}}))
+            with patch("asc_screens.image_size", return_value=(1320, 2868)), \
+                    patch("asc_screens.validate_output_dir", return_value=asc_screens.ValidationSummary(1, 1, 0, ())) as validate:
+                self.assertEqual(asc_screens.validate_existing_images(raw), 0)
+                self.assertEqual(validate.call_args.kwargs["files"], [raw / "shot.png"])
+
+    def test_explicit_family_symlink_outside_manifest_root_is_rejected(self):
+        import asc_screens
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "out"
+            sibling = Path(tmp) / "sibling"
+            root.mkdir()
+            sibling.mkdir()
+            (sibling / "shot.png").touch()
+            (root / "iphone").symlink_to(sibling, target_is_directory=True)
+            (root / "asc_upload.json").write_text(json.dumps({"locales": {"default": {"iphone": [
+                {"filename": "shot.png"}]}}}))
+            with patch("sys.stderr", new_callable=io.StringIO):
+                self.assertEqual(asc_screens.validate_existing_images(root / "iphone"), 1)
+
     def test_empty_explicit_generated_check_returns_one(self):
         import asc_screens
         with TemporaryDirectory() as tmp:

@@ -787,7 +787,8 @@ def process_app_preview(source, output_root, size=(886, 1920), fps=30, max_durat
 
 
 def manifest_check_files(source, root):
-    """Reconstruct selected paths from manifest fields, never its stored paths."""
+    """Reconstruct selected paths from manifest fields and their declared families."""
+    matches_layout = source == root
     try:
         payload = json.loads((root / "asc_upload.json").read_text(encoding="utf-8"))
         locales = payload["locales"]
@@ -795,29 +796,52 @@ def manifest_check_files(source, root):
             raise ValueError("invalid locales")
         selected = []
         for locale, families in locales.items():
-            if not isinstance(locale, str) or (locale != "default" and Path(locale).name != locale):
+            if not isinstance(locale, str) or locale in ("", ".", "..") or Path(locale).name != locale:
                 raise ValueError("invalid locale")
             if not isinstance(families, dict):
                 raise ValueError("invalid families")
             for family, entries in families.items():
                 if family not in ("iphone", "ipad", "mac") or not isinstance(entries, list):
                     raise ValueError("invalid family")
+                directories = [root / locale / family]
+                if locale == "default":
+                    directories.insert(0, root / family)
+                directories = [directory for directory in directories if "_framed" not in directory.relative_to(root).parts]
+                if any(source == directory or (directory.parent != root and source == directory.parent)
+                       for directory in directories):
+                    matches_layout = True
                 for entry in entries:
                     filename = entry["filename"]
                     if not isinstance(filename, str) or Path(filename).name != filename or filename in ("", ".", ".."):
                         raise ValueError("invalid filename")
-                    path = root / family / filename if locale == "default" else root / locale / family / filename
-                    if "_framed" in path.relative_to(root).parts or not path.is_relative_to(source):
+                    candidates = [directory / filename for directory in directories
+                                  if (directory / filename).is_relative_to(source)]
+                    if not candidates:
                         continue
-                    if not path.resolve().is_relative_to(source.resolve()):
-                        raise ValueError(f"selected path escapes export: {path}")
-                    selected.append(path)
-        missing = [path for path in selected if not path.is_file()]
+                    for path in candidates:
+                        if not path.resolve().is_relative_to(root.resolve()) or not path.resolve().is_relative_to(source.resolve()):
+                            raise ValueError(f"selected path escapes export: {path}")
+                    # A stored path is only a hint between reconstructed, confined candidates.
+                    hint = entry.get("path")
+                    hinted = [path for path in candidates if isinstance(hint, str) and Path(hint).absolute() == path.absolute()]
+                    existing = [path for path in candidates if path.is_file()]
+                    if hinted:
+                        path = hinted[0]
+                    elif len(existing) == 1:
+                        path = existing[0]
+                    elif len(existing) > 1:
+                        raise ValueError(f"ambiguous default locale screenshot: {filename}")
+                    else:
+                        path = candidates[0]
+                    selected.append((path, family))
+        missing = [path for path, _ in selected if not path.is_file()]
         if missing:
             raise ValueError("missing selected screenshot(s): " + ", ".join(map(str, missing)))
-        return list(dict.fromkeys(selected))
+        return list(dict.fromkeys(selected)), matches_layout
     except (OSError, ValueError, TypeError, KeyError) as exc:
-        raise SystemExit(f"Cannot check upload manifest: {exc}") from exc
+        error = SystemExit(f"Cannot check upload manifest: {exc}")
+        error.matches_layout = matches_layout
+        raise error from exc
 
 
 def validate_existing_images(source):
@@ -826,16 +850,18 @@ def validate_existing_images(source):
     manifest_root = next((root for root in (source, *list(source.parents)[:2])
                           if (root / "asc_upload.json").is_file()), None)
     selected = None
+    manifest_selected = False
     if manifest_root:
         relative = source.relative_to(manifest_root)
         export_target = (source == manifest_root or "asc_out" in source.parts
-                         or any(part in ("iphone", "ipad", "mac", "_framed") for part in relative.parts))
+                         or (len(relative.parts) == 1 and relative.parts[0] in ("iphone", "ipad", "mac", "_framed")))
         try:
-            manifest_files = manifest_check_files(source, manifest_root)
-            if manifest_files or export_target:
+            manifest_files, matches_layout = manifest_check_files(source, manifest_root)
+            if manifest_files or matches_layout or export_target:
                 selected = manifest_files
+                manifest_selected = True
         except SystemExit as exc:
-            if export_target:
+            if export_target or getattr(exc, "matches_layout", False):
                 print(exc, file=sys.stderr)
                 return 1
     if selected is None and "asc_out" in source.parts:
@@ -852,7 +878,10 @@ def validate_existing_images(source):
         return 1
     exit_code = 0
     for kind in ("iphone", "ipad", "mac"):
-        files = [path for path in selected if classify_device_from_size(*image_size(path)) == kind]
+        if manifest_selected:
+            files = [path for path, family in selected if family == kind]
+        else:
+            files = [path for path in selected if classify_device_from_size(*image_size(path)) == kind]
         if not files:
             continue
         summary = validate_output_dir(source, kind=kind, files=files)
