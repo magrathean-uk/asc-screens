@@ -38,11 +38,13 @@ class MacOptionsTests(unittest.TestCase):
         self.assertEqual(resolved.menus, mac.DEFAULT_MENUS)
 
     def test_explicit_name_and_lists_override_defaults(self):
-        resolved = mac.resolve_options(Namespace(mac_app_name="WGEX", mac_menus="File, Tunnel ,Help",
-                                                 mac_dock=["/System/Library/CoreServices/Finder.app"], mac_clock="Mon 9:41"))
+        with TemporaryDirectory() as tmp:
+            dock_app = str(make_bundle(Path(tmp), "Finder"))
+            resolved = mac.resolve_options(Namespace(mac_app_name="WGEX", mac_menus="File, Tunnel ,Help",
+                                                     mac_dock=[dock_app], mac_clock="Mon 9:41"))
         self.assertEqual(resolved.app_name, "WGEX")
         self.assertEqual(resolved.menus, ("File", "Tunnel", "Help"))
-        self.assertEqual(resolved.dock_apps, ("/System/Library/CoreServices/Finder.app",))
+        self.assertEqual(resolved.dock_apps, (dock_app,))
         self.assertEqual(resolved.clock, "Mon 9:41")
 
     def test_name_is_required_without_a_bundle(self):
