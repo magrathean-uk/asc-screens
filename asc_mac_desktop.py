@@ -9,6 +9,7 @@ icons come from the system itself.
 
 import datetime
 import json
+import os
 import plistlib
 import subprocess
 from dataclasses import dataclass
@@ -259,6 +260,31 @@ def build_spec(target_size, layout, entries, options, wallpaper, menubar_dark, d
             for window, rect, decorate, output in jobs
         ],
     }
+
+
+def rewrite_replay_paths(spec_path, stage_root, output_root):
+    """Rewrite a staged desktop JSON spec in place for promotion to output_root.
+
+    Wallpaper and job outputs must be beneath stage_root. Window and Dock
+    sources remain unchanged. Relative roots are interpreted from the current
+    working directory, as they were when the spec was generated.
+    """
+    spec_path = Path(spec_path)
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    stage = Path(os.path.abspath(stage_root))
+
+    def final_path(value):
+        path = Path(os.path.abspath(value))
+        try:
+            relative = path.relative_to(stage)
+        except ValueError as exc:
+            raise ValueError(f"Replay path is outside the staging root: {value}") from exc
+        return str(Path(output_root) / relative)
+
+    spec["wallpaper"] = final_path(spec["wallpaper"])
+    for job in spec["jobs"]:
+        job["output"] = final_path(job["output"])
+    spec_path.write_text(json.dumps(spec, indent=2), encoding="utf-8")
 
 
 def write_renderer(directory):
