@@ -1,9 +1,25 @@
 # Releases
 
-The package metadata currently declares version `2.2.0`. The unreleased section
+The package metadata currently declares version `2.2.2`. The unreleased section
 records behavior present in the checkout; it does not identify a published release.
 
 ## Unreleased
+
+## v2.2.2
+
+Includes the v2.2.1 source-safety changes, which were tagged on a side branch and never reached `main`.
+
+- Direct and guided screenshot builds check output destinations before rendering, including
+  locale folders, intermediate images and review files. A refusal leaves the captures untouched.
+- Builds stage screenshots privately. Only a complete set replaces the current output. An incomplete
+  or interrupted render leaves the prior set and its upload manifest in place, and CI stops before upload.
+- Build validation checks the images the renderer actually produced. Use `--check` on an explicit export
+  directory such as `asc_out/iphone` to check its listed screenshots and detect missing files.
+- Review cards link to their screenshots, display literal filenames and still work after the folder is moved.
+- Added a medium iPhone preset and validation of screenshot sizes against the configured upload slot.
+- Screenshot recipes support per-scene captions; ambiguous keys are rejected and explicit CLI options win.
+- Manifests honour the caller umask.
+- The README documents an isolated source install and a synthetic local build and check.
 
 ## v2.2.0
 
