@@ -6,5 +6,22 @@
   "buildDirs": [],
   "depDirs": [
     ".venv"
-  ]
+  ],
+  "lanes": {
+    "compile": {
+      "host": "linux",
+      "cmd": "python3 -m py_compile asc_screens.py asc_frame_maker.py asc_gen.py asc_screens_ci.py asc_mac_desktop.py",
+      "reason": "pure Python syntax check"
+    },
+    "unit": {
+      "host": "linux",
+      "cmd": "python3 -m unittest discover -v",
+      "reason": "Python CLI tests; swift calls are mocked; passed in WSL 1 Dec"
+    },
+    "golden": {
+      "host": "mac",
+      "cmd": "ASC_GOLDEN=1 python3 -m unittest test_asc_golden -v",
+      "reason": "golden render uses the Swift/AppKit Mac desktop renderer and Apple Frames"
+    }
+  }
 }
