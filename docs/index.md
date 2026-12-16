@@ -4,6 +4,7 @@ Guides and reference material for `asc-screens`, beyond the [README](../README.m
 
 ## Guides
 
+- [Usage](usage.md) — requirements, install and the full command reference
 - [CI upload handoff](asc-upload-ci.md) — configure `asc-screens-ci` to build and upload screenshots automatically
 
 ## Legal
